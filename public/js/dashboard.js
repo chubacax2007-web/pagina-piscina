@@ -24,15 +24,23 @@ function buildJsonHeaders() {
   return headers;
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  const savedUser = localStorage.getItem("sw_user_session");
-  if (savedUser) {
-    currentUser = JSON.parse(savedUser);
-    applyUserData(currentUser);
-    document.getElementById("auth-modal").classList.add("hidden");
+document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    const res = await fetch("/api/me", { cache: "no-store" });
+    const data = await res.json();
+    if (data.authenticated && data.user) {
+      currentUser = data.user;
+      applyUserData(currentUser);
+      document.getElementById("auth-modal").classList.add("hidden");
+    } else {
+      localStorage.removeItem("sw_user_session");
+    }
+  } catch (error) {
+    console.warn("[auth/me]", error);
   }
+
   loadInitialData();
-  setInterval(pollPoolSessionStatus, 2000);
+  setInterval(pollPoolSessionStatus, 3000);
   setInterval(pollSmartwatchLive, 1000);
 });
 
@@ -1089,6 +1097,8 @@ function switchAuthMode(mode) {
     document.getElementById("form-main-title").textContent = "Recuperación de Cuenta";
     document.getElementById("auth-form").classList.add("hidden");
     document.getElementById("recover-form").classList.remove("hidden");
+    document.getElementById("recover-step-1").classList.remove("hidden");
+    document.getElementById("recover-step-2").classList.add("hidden");
   } else {
     document.getElementById("auth-form").classList.remove("hidden");
     document.getElementById("recover-form").classList.add("hidden");
@@ -1138,26 +1148,75 @@ async function handleAuthSubmit(event) {
   }
 }
 
-async function handleRecoverSubmit(event) {
+async function handleRecoverRequest(event) {
   event.preventDefault();
   const email = document.getElementById("recover-email").value.trim();
+  const errorBox = document.getElementById("auth-error-box");
+  const successBox = document.getElementById("auth-success-box");
+  const sendBtn = document.getElementById("recover-send-btn");
+
+  errorBox.classList.add("hidden");
+  successBox.classList.add("hidden");
+  sendBtn.disabled = true;
+  sendBtn.textContent = "Enviando código...";
+
+  try {
+    const response = await fetch("/api/recover/request", {
+      method: "POST",
+      headers: buildJsonHeaders(),
+      body: JSON.stringify({ email })
+    });
+    const data = await response.json();
+
+    if (data.status === "success") {
+      successBox.textContent = data.message;
+      successBox.classList.remove("hidden");
+      document.getElementById("recover-step-1").classList.add("hidden");
+      document.getElementById("recover-step-2").classList.remove("hidden");
+    } else {
+      errorBox.textContent = data.message || "No se pudo enviar el código.";
+      errorBox.classList.remove("hidden");
+    }
+  } catch (error) {
+    errorBox.textContent = "Error de conexión al enviar el código.";
+    errorBox.classList.remove("hidden");
+  } finally {
+    sendBtn.disabled = false;
+    sendBtn.textContent = "Enviar Código de Verificación";
+  }
+}
+
+async function handleRecoverConfirm(event) {
+  event.preventDefault();
+  const email = document.getElementById("recover-email").value.trim();
+  const code = document.getElementById("recover-code").value.trim();
   const newPassword = document.getElementById("recover-new-password").value.trim();
   const errorBox = document.getElementById("auth-error-box");
   const successBox = document.getElementById("auth-success-box");
+
   errorBox.classList.add("hidden");
   successBox.classList.add("hidden");
 
-  const response = await fetch("/api/recover", {
-    method: "POST",
-    headers: buildJsonHeaders(),
-    body: JSON.stringify({ email, new_password: newPassword })
-  });
-  const data = await response.json();
-  if (data.status === "success") {
-    successBox.textContent = data.message;
-    successBox.classList.remove("hidden");
-  } else {
-    errorBox.textContent = data.message;
+  try {
+    const response = await fetch("/api/recover/confirm", {
+      method: "POST",
+      headers: buildJsonHeaders(),
+      body: JSON.stringify({ email, code, new_password: newPassword })
+    });
+    const data = await response.json();
+
+    if (data.status === "success") {
+      successBox.textContent = data.message;
+      successBox.classList.remove("hidden");
+      document.getElementById("recover-code").value = "";
+      document.getElementById("recover-new-password").value = "";
+      setTimeout(() => switchAuthMode("login"), 2000);
+    } else {
+      errorBox.textContent = data.message || "Código inválido o expirado.";
+      errorBox.classList.remove("hidden");
+    }
+  } catch (error) {
+    errorBox.textContent = "Error de conexión al verificar el código.";
     errorBox.classList.remove("hidden");
   }
 }
@@ -1190,6 +1249,7 @@ function applyUserData(user) {
 
 async function loadAdminOverview() {
   const response = await fetch("/api/admin/users");
+  if (!response.ok) return;
   const data = await response.json();
   const container = document.getElementById("admin-users-summary");
   container.innerHTML = `
@@ -1217,7 +1277,15 @@ function switchTab(tabName) {
   document.getElementById("tab-btn-" + tabName).classList.add("active");
 }
 
-function logout() {
+async function logout() {
+  try {
+    await fetch("/api/logout", {
+      method: "POST",
+      headers: buildJsonHeaders()
+    });
+  } catch (error) {
+    console.warn("[logout]", error);
+  }
   localStorage.removeItem("sw_user_session");
   location.reload();
 }
