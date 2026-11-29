@@ -1,4 +1,6 @@
 require 'json'
+require 'bcrypt'
+require 'securerandom'
 
 module Api
   module V1
@@ -28,7 +30,6 @@ module Api
       def create
         telemetry = Telemetry.new(telemetry_params)
         if telemetry.save
-          # Publicación MQTT en segundo plano para no frenar la respuesta al ESP32
           Thread.new do
             begin
               MqttPublisher.publish_telemetry(telemetry)
@@ -88,7 +89,7 @@ module Api
       end
 
       def athletes
-        render json: load_db["athletes"]
+        render json: load_db["athletes"].map { |u| safe_user(u) }
       end
 
       def sessions
@@ -96,8 +97,26 @@ module Api
       end
 
       def admin_users
+        return unless require_role!("admin")
         db = load_db
-        render json: { admins: db["admins"], coaches: db["coaches"], athletes: db["athletes"] }
+        render json: {
+          admins: db["admins"].map { |u| safe_user(u) },
+          coaches: db["coaches"].map { |u| safe_user(u) },
+          athletes: db["athletes"].map { |u| safe_user(u) }
+        }
+      end
+
+      def me
+        if session[:user].is_a?(Hash) && session[:user]["email"].present?
+          render json: { authenticated: true, user: session[:user] }
+        else
+          render json: { authenticated: false }
+        end
+      end
+
+      def logout
+        reset_session
+        render json: { status: "success" }
       end
 
       def register
@@ -107,8 +126,8 @@ module Api
         password = params[:password].to_s.strip
         role = params[:role].presence || "athlete"
 
-        if name.empty? || email.empty? || password.empty?
-          return render json: { status: "error", message: "Todos los campos son obligatorios." }, status: :bad_request
+        if name.empty? || email.empty? || password.length < 6
+          return render json: { status: "error", message: "Completa todos los campos (contraseña mínimo 6 caracteres)." }, status: :bad_request
         end
 
         all_users = db["admins"] + db["coaches"] + db["athletes"]
@@ -117,10 +136,13 @@ module Api
         end
 
         target_key = { "coach" => "coaches", "admin" => "admins", "athlete" => "athletes" }[role] || "athletes"
-        new_user = { "name" => name, "email" => email, "password" => password, "role" => role }
+        new_user = { "name" => name, "email" => email, "password" => hash_password(password), "role" => role }
         db[target_key] << new_user
         save_db(db)
-        render json: { status: "success", user: new_user }
+
+        public_user = safe_user(new_user)
+        session[:user] = public_user
+        render json: { status: "success", user: public_user }
       end
 
       def login
@@ -130,29 +152,80 @@ module Api
         role = params[:role].presence || "athlete"
 
         target_key = { "coach" => "coaches", "admin" => "admins", "athlete" => "athletes" }[role] || "athletes"
-        found = (db[target_key] || []).find { |u| u["email"].downcase == email && u["password"] == password }
-        if found
-          render json: { status: "success", user: found }
+        found = (db[target_key] || []).find { |u| u["email"].downcase == email }
+
+        if found && valid_password?(found["password"], password)
+          unless bcrypt_hash?(found["password"])
+            found["password"] = hash_password(password)
+            save_db(db)
+          end
+          public_user = safe_user(found)
+          session[:user] = public_user
+          render json: { status: "success", user: public_user }
         else
           render json: { status: "error", message: "Usuario, contraseña, correo o rol incorrectos." }, status: :unauthorized
         end
       end
 
       def recover
+        render json: { status: "error", message: "Debes verificar el código enviado a tu correo electrónico." }, status: :forbidden
+      end
+
+      def recover_request
         db = load_db
         email = params[:email].to_s.strip.downcase
+        user = find_user_by_email(db, email)
+
+        unless user
+          return render json: { status: "error", message: "No existe ninguna cuenta registrada con ese correo." }, status: :not_found
+        end
+
+        code = format("%06d", SecureRandom.random_number(1_000_000))
+        db["recovery_codes"] ||= {}
+        db["recovery_codes"][email] = {
+          "code" => code,
+          "expires_at" => (Time.now + 15 * 60).to_i
+        }
+        save_db(db)
+
+        EmailService.send_recovery_code(to_email: email, user_name: user["name"], code: code)
+        render json: { status: "success", message: "Enviamos un código de 6 dígitos a #{email}. Revisa tu bandeja de entrada o spam." }
+      rescue => e
+        Rails.logger.error("[recover_request] #{e.message}")
+        render json: { status: "error", message: "Error al enviar el correo: #{e.message}" }, status: :internal_server_error
+      end
+
+      def recover_confirm
+        db = load_db
+        email = params[:email].to_s.strip.downcase
+        code = params[:code].to_s.strip
         new_password = params[:new_password].to_s.strip
 
-        ["athletes", "coaches", "admins"].each do |group|
-          (db[group] || []).each do |user|
-            if user["email"].downcase == email
-              user["password"] = new_password
-              save_db(db)
-              return render json: { status: "success", message: "Contraseña actualizada para #{user['name']}." }
-            end
-          end
+        if new_password.length < 6
+          return render json: { status: "error", message: "La nueva contraseña debe tener al menos 6 caracteres." }, status: :bad_request
         end
-        render json: { status: "error", message: "No se encontró ninguna cuenta asociada a ese correo." }, status: :not_found
+
+        record = (db["recovery_codes"] || {})[email]
+        if record.nil? || record["code"] != code
+          return render json: { status: "error", message: "El código de verificación es incorrecto." }, status: :unauthorized
+        end
+
+        if Time.now.to_i > record["expires_at"].to_i
+          db["recovery_codes"].delete(email)
+          save_db(db)
+          return render json: { status: "error", message: "El código ha expirado. Solicita uno nuevo." }, status: :unauthorized
+        end
+
+        user = find_user_by_email(db, email)
+        unless user
+          return render json: { status: "error", message: "Usuario no encontrado." }, status: :not_found
+        end
+
+        user["password"] = hash_password(new_password)
+        db["recovery_codes"].delete(email)
+        save_db(db)
+
+        render json: { status: "success", message: "Contraseña actualizada con éxito para #{user['name']}. Ya puedes iniciar sesión." }
       end
 
       def session_status
@@ -160,6 +233,7 @@ module Api
       end
 
       def session_start
+        return unless require_role!("coach", "admin")
         if @@active_pool_session["active"]
           return render json: { status: "error", message: "Ya existe un entrenamiento activo en piscina." }, status: :bad_request
         end
@@ -168,7 +242,7 @@ module Api
           "athlete" => params[:athlete],
           "style" => params[:style] || "Crol / Libre",
           "distance" => params[:distance] || "50 m",
-          "coach" => params[:coach] || "Pepe Gómez",
+          "coach" => session.dig(:user, "name") || params[:coach] || "Pepe Gómez",
           "routine_title" => params[:routine_title] || "Sesión en Piscina",
           "start_timestamp" => Time.now.to_f,
           "reaction_time" => 0.61,
@@ -178,6 +252,7 @@ module Api
       end
 
       def session_stop
+        return unless require_role!("coach", "admin")
         unless @@active_pool_session["active"]
           return render json: { status: "error", message: "No hay ninguna sesión en curso." }, status: :bad_request
         end
@@ -250,6 +325,7 @@ module Api
       end
 
       def add_activity
+        return unless require_role!("coach", "admin")
         db = load_db
         athlete = params[:athlete]
         db["routines"][athlete] ||= []
@@ -259,7 +335,7 @@ module Api
           "distance" => params[:distance] || "100 m",
           "title" => params[:title],
           "desc" => params[:desc],
-          "assigned_by" => params[:assigned_by] || "Entrenador",
+          "assigned_by" => session.dig(:user, "name") || params[:assigned_by] || "Entrenador",
           "date" => Time.now.strftime("%Y-%m-%d")
         }
         save_db(db)
@@ -309,6 +385,47 @@ module Api
 
       private
 
+      def hash_password(plain)
+        BCrypt::Password.create(plain).to_s
+      end
+
+      def bcrypt_hash?(value)
+        value.to_s.start_with?("$2a$", "$2b$", "$2y$")
+      end
+
+      def valid_password?(stored, plain)
+        return false if stored.to_s.empty? || plain.to_s.empty?
+        if bcrypt_hash?(stored)
+          BCrypt::Password.new(stored) == plain
+        else
+          stored == plain
+        end
+      rescue BCrypt::Errors::InvalidHash
+        false
+      end
+
+      def safe_user(user)
+        { "name" => user["name"], "email" => user["email"], "role" => user["role"] }
+      end
+
+      def find_user_by_email(db, email)
+        ["athletes", "coaches", "admins"].each do |group|
+          found = (db[group] || []).find { |u| u["email"].downcase == email }
+          return found if found
+        end
+        nil
+      end
+
+      def require_role!(*allowed_roles)
+        current_role = session.dig(:user, "role")
+        if current_role && allowed_roles.include?(current_role)
+          true
+        else
+          render json: { status: "error", message: "Acceso denegado: permisos insuficientes." }, status: :forbidden
+          false
+        end
+      end
+
       def telemetry_params
         params.fetch(:telemetry, params).permit(
           :hand, :is_left, :battery, :battery_voltage, :charging_qi,
@@ -343,6 +460,7 @@ module Api
             { "name" => "Pepe Juárez", "email" => "pepej@swiitroom.com", "password" => "123", "role" => "athlete" },
             { "name" => "Jaime Pastor", "email" => "jaime@swiitroom.com", "password" => "123", "role" => "athlete" }
           ],
+          "recovery_codes" => {},
           "routines" => {
             "Mario Peinado" => [
               { "id" => "rut-101", "style" => "Crol / Libre", "distance" => "100 m", "title" => "Velocidad Anaeróbica 100m", "desc" => "Salida explosiva desde pad (tiempo de reacción < 0.65s), mantener codo alto (EVF > 85°) en tracción y viraje rápido en 50m.", "assigned_by" => "Pepe Gómez", "date" => "2026-11-05" },
