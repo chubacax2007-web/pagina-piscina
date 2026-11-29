@@ -8,7 +8,11 @@ Rails.application.routes.draw do
   get  "api/admin/users",          to: "api/v1/telemetries#admin_users"
   post "api/register",             to: "api/v1/telemetries#register"
   post "api/login",                to: "api/v1/telemetries#login"
+  get  "api/me",                   to: "api/v1/telemetries#me"
+  post "api/logout",               to: "api/v1/telemetries#logout"
   post "api/recover",              to: "api/v1/telemetries#recover"
+  post "api/recover/request",      to: "api/v1/telemetries#recover_request"
+  post "api/recover/confirm",      to: "api/v1/telemetries#recover_confirm"
 
   get  "api/session/status",       to: "api/v1/telemetries#session_status"
   post "api/session/start",        to: "api/v1/telemetries#session_start"
