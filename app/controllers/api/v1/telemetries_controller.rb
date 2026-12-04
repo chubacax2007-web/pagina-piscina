@@ -89,8 +89,9 @@ module Api
         prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         dt = prev ? (now - prev.created_at) : 0.0
 
-        if prev && dt >= 0.2 && dt <= 30.0
-          steps = (dt * 10.0).round.clamp(10, 300)
+        if prev
+          effective_dt = dt.clamp(1.0, 15.0)
+          steps = (effective_dt * 10.0).round.clamp(10, 150)
           rows = (1..steps).map do |i|
             ratio = i.to_f / steps
             sample_time = now - ((steps - i) * 0.1)
