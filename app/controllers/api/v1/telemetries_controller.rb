@@ -24,7 +24,7 @@ module Api
       }
 
       def index
-        render json: Telemetry.order(id: :desc).limit(100)
+        render json: Telemetry.order(id: :desc).limit(150)
       end
 
       def create
@@ -89,8 +89,8 @@ module Api
         prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         dt = prev ? (now - prev.created_at) : 0.0
 
-        if prev && dt >= 0.2 && dt <= 8.5
-          steps = (dt * 10.0).round.clamp(2, 85)
+        if prev && dt >= 0.2 && dt <= 30.0
+          steps = (dt * 10.0).round.clamp(10, 300)
           rows = (1..steps).map do |i|
             ratio = i.to_f / steps
             sample_time = now - ((steps - i) * 0.1)
