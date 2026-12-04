@@ -45,7 +45,7 @@ module Api
             permitted.merge("created_at" => sample_time, "updated_at" => sample_time)
           end
 
-          Telemetry.insert_all(rows)
+          Telemetry.insert_all!(rows)
 
           render json: {
             status: "ok",
@@ -97,7 +97,7 @@ module Api
             sample_time = now - ((steps - i) * 0.1)
             build_interpolated_row(prev, attrs, ratio, sample_time)
           end
-          Telemetry.insert_all(rows)
+          Telemetry.insert_all!(rows)
           publish_mqtt_async(Telemetry.new(attrs))
           inserted_count = rows.size
         else
