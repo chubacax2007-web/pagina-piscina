@@ -24,10 +24,39 @@ module Api
       }
 
       def index
-        render json: Telemetry.order(created_at: :desc).limit(30)
+        render json: Telemetry.order(id: :desc).limit(50)
       end
 
       def create
+        # Recepción por lotes (10+ datos por segundo desde el smartwatch)
+        if params[:samples].is_a?(Array) && params[:samples].any?
+          now = Time.current
+          total = params[:samples].size
+          rows = params[:samples].each_with_index.map do |sample, idx|
+            permitted = sample.permit(
+              :hand, :is_left, :battery, :battery_voltage, :charging_qi,
+              :uptime_sec, :elbow_angle, :elbow_min, :elbow_max,
+              :shoulder_angle, :shoulder_min, :shoulder_max,
+              :phase_entry, :phase_pull, :phase_push,
+              :force_n, :force_left, :force_right,
+              :strokes, :stroke_rate
+            ).to_h
+            sample_time = now - ((total - 1 - idx) * 0.1)
+            permitted.merge("created_at" => sample_time, "updated_at" => sample_time)
+          end
+
+          Telemetry.insert_all(rows)
+
+          render json: {
+            status: "ok",
+            inserted: rows.size,
+            active_session: @@active_pool_session["active"],
+            pool_session_active: @@active_pool_session["active"]
+          }, status: :created
+          return
+        end
+
+        # Recepción individual (compatible con smartwatch anterior y pad FSR ESP32-U)
         telemetry = Telemetry.new(telemetry_params)
         if telemetry.save
           Thread.new do
@@ -57,7 +86,7 @@ module Api
       end
 
       def smartwatch_status
-        last = Telemetry.order(created_at: :desc).first
+        last = Telemetry.order(id: :desc).first
         connected = last && (Time.now - last.created_at) <= 20
 
         render json: {
@@ -264,7 +293,7 @@ module Api
         speed_ms = (dist_m.to_f / elapsed).round(2)
         split_50 = (dist_m <= 50 ? elapsed : (elapsed / (dist_m / 50.0))).round(2)
 
-        last = Telemetry.order(created_at: :desc).first
+        last = Telemetry.order(id: :desc).first
         sw_active = last && (Time.now - last.created_at) <= 60
 
         elbow_avg = (sw_active && last.elbow_angle.to_i > 0) ? last.elbow_angle : 89
