@@ -24,11 +24,11 @@ module Api
       }
 
       def index
-        render json: Telemetry.order(id: :desc).limit(50)
+        render json: Telemetry.order(id: :desc).limit(100)
       end
 
       def create
-        # Recepción por lotes (10+ datos por segundo desde el smartwatch)
+        # 1) Recepción por lotes (si algún dispositivo envía samples: [...])
         if params[:samples].is_a?(Array) && params[:samples].any?
           now = Time.current
           total = params[:samples].size
@@ -52,37 +52,68 @@ module Api
             inserted: rows.size,
             active_session: @@active_pool_session["active"],
             pool_session_active: @@active_pool_session["active"]
-          }, status: :created
+          }, status: :ok
           return
         end
 
-        # Recepción individual (compatible con smartwatch anterior y pad FSR ESP32-U)
-        telemetry = Telemetry.new(telemetry_params)
-        if telemetry.save
-          Thread.new do
-            begin
-              MqttPublisher.publish_telemetry(telemetry)
-            rescue => e
-              Rails.logger.warn("[MqttPublisher] #{e.message}")
-            end
-          end
+        attrs = telemetry_params.to_h
+        is_pad = attrs["hand"].to_s.start_with?("PAD_")
 
-          if telemetry.hand.to_s.start_with?("PAD_") && @@active_pool_session["active"]
-            if telemetry.stroke_rate.to_f > 0
-              @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(2)
-            elsif telemetry.uptime_sec.to_i > 0
-              @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(2)
-            end
-          end
+        # 2) Plataforma FSR (PAD_): se guarda individualmente sin interpolar
+        if is_pad
+          telemetry = Telemetry.new(attrs)
+          if telemetry.save
+            publish_mqtt_async(telemetry)
 
-          render json: {
-            status: "ok",
-            active_session: @@active_pool_session["active"],
-            pool_session_active: @@active_pool_session["active"]
-          }, status: :created
-        else
-          render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
+            if @@active_pool_session["active"]
+              if telemetry.stroke_rate.to_f > 0
+                @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(2)
+              elsif telemetry.uptime_sec.to_i > 0
+                @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(2)
+              end
+            end
+
+            render json: {
+              status: "ok",
+              active_session: @@active_pool_session["active"],
+              pool_session_active: @@active_pool_session["active"]
+            }, status: :ok
+          else
+            render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
+          end
+          return
         end
+
+        # 3) Smartwatch sellado: interpolación lineal a 10 Hz (10 datos/segundo)
+        now = Time.current
+        prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
+        dt = prev ? (now - prev.created_at) : 0.0
+
+        if prev && dt >= 0.2 && dt <= 8.5
+          steps = (dt * 10.0).round.clamp(2, 85)
+          rows = (1..steps).map do |i|
+            ratio = i.to_f / steps
+            sample_time = now - ((steps - i) * 0.1)
+            build_interpolated_row(prev, attrs, ratio, sample_time)
+          end
+          Telemetry.insert_all(rows)
+          publish_mqtt_async(Telemetry.new(attrs))
+          inserted_count = rows.size
+        else
+          telemetry = Telemetry.new(attrs)
+          unless telemetry.save
+            return render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
+          end
+          publish_mqtt_async(telemetry)
+          inserted_count = 1
+        end
+
+        render json: {
+          status: "ok",
+          inserted: inserted_count,
+          active_session: @@active_pool_session["active"],
+          pool_session_active: @@active_pool_session["active"]
+        }, status: :ok
       end
 
       def smartwatch_status
@@ -413,6 +444,50 @@ module Api
       end
 
       private
+
+      def publish_mqtt_async(telemetry)
+        Thread.new do
+          begin
+            MqttPublisher.publish_telemetry(telemetry)
+          rescue => e
+            Rails.logger.warn("[MqttPublisher] #{e.message}")
+          end
+        end
+      end
+
+      def lerp_int(a, b, ratio)
+        a_val = a.to_f
+        b_val = b.to_f
+        (a_val + (b_val - a_val) * ratio).round
+      end
+
+      def lerp_float(a, b, ratio, decimals = 2)
+        a_val = a.to_f
+        b_val = b.to_f
+        (a_val + (b_val - a_val) * ratio).round(decimals)
+      end
+
+      def build_interpolated_row(prev, curr, ratio, timestamp)
+        row = curr.dup
+        %w[
+          elbow_angle elbow_min elbow_max
+          shoulder_angle shoulder_min shoulder_max
+          phase_entry phase_pull phase_push
+          force_n force_left force_right
+        ].each do |field|
+          next unless curr.key?(field)
+          row[field] = lerp_int(prev.public_send(field), curr[field], ratio)
+        end
+
+        if curr.key?("stroke_rate")
+          row["stroke_rate"] = lerp_float(prev.stroke_rate, curr["stroke_rate"], ratio, 1)
+        end
+        if curr.key?("battery_voltage")
+          row["battery_voltage"] = lerp_float(prev.battery_voltage, curr["battery_voltage"], ratio, 2)
+        end
+
+        row.merge("created_at" => timestamp, "updated_at" => timestamp)
+      end
 
       def hash_password(plain)
         BCrypt::Password.create(plain).to_s
