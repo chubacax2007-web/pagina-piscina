@@ -85,6 +85,18 @@ module Api
         end
 
         # 3) Smartwatch sellado: interpolación lineal a 10 Hz (10 datos/segundo)
+        
+        
+      unless @@active_pool_session["active"]
+          render json: {
+            status: "ignored",
+            message: "Sin entrenamiento activo",
+            active_session: false,
+            pool_session_active: false
+          }, status: :ok
+          return
+        end
+       
         now = Time.current
         prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         dt = prev ? (now - prev.created_at) : 0.0
