@@ -28,6 +28,16 @@ module Api
       end
 
       def create
+        unless @@active_pool_session["active"]
+          render json: {
+            status: "ignored",
+            message: "Sin entrenamiento activo",
+            active_session: false,
+            pool_session_active: false
+          }, status: :ok
+          return
+        end
+
         # 1) Recepción por lotes (si algún dispositivo envía samples: [...])
         if params[:samples].is_a?(Array) && params[:samples].any?
           now = Time.current
@@ -50,8 +60,8 @@ module Api
           render json: {
             status: "ok",
             inserted: rows.size,
-            active_session: @@active_pool_session["active"],
-            pool_session_active: @@active_pool_session["active"]
+            active_session: true,
+            pool_session_active: true
           }, status: :ok
           return
         end
@@ -59,24 +69,22 @@ module Api
         attrs = telemetry_params.to_h
         is_pad = attrs["hand"].to_s.start_with?("PAD_")
 
-        # 2) Plataforma FSR (PAD_): se guarda individualmente sin interpolar
+        # 2) Plataforma de carga (PAD_): se guarda individualmente sin interpolar
         if is_pad
           telemetry = Telemetry.new(attrs)
           if telemetry.save
             publish_mqtt_async(telemetry)
 
-            if @@active_pool_session["active"]
-              if telemetry.stroke_rate.to_f > 0
-                @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(2)
-              elsif telemetry.uptime_sec.to_i > 0
-                @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(2)
-              end
+            if telemetry.stroke_rate.to_f > 0
+              @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(2)
+            elsif telemetry.uptime_sec.to_i > 0
+              @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(2)
             end
 
             render json: {
               status: "ok",
-              active_session: @@active_pool_session["active"],
-              pool_session_active: @@active_pool_session["active"]
+              active_session: true,
+              pool_session_active: true
             }, status: :ok
           else
             render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
@@ -85,18 +93,6 @@ module Api
         end
 
         # 3) Smartwatch sellado: interpolación lineal a 10 Hz (10 datos/segundo)
-        
-        
-      unless @@active_pool_session["active"]
-          render json: {
-            status: "ignored",
-            message: "Sin entrenamiento activo",
-            active_session: false,
-            pool_session_active: false
-          }, status: :ok
-          return
-        end
-       
         now = Time.current
         prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         dt = prev ? (now - prev.created_at) : 0.0
@@ -124,8 +120,8 @@ module Api
         render json: {
           status: "ok",
           inserted: inserted_count,
-          active_session: @@active_pool_session["active"],
-          pool_session_active: @@active_pool_session["active"]
+          active_session: true,
+          pool_session_active: true
         }, status: :ok
       end
 
@@ -416,6 +412,15 @@ module Api
       end
 
       def pool_pad_touch
+        unless @@active_pool_session["active"]
+          render json: {
+            status: "ignored",
+            message: "Sin entrenamiento activo",
+            active_session: false
+          }, status: :ok
+          return
+        end
+
         pad_side = params[:pad_side] || "VUELTA_50M"
         sensor_num = params[:sensor_triggered].to_i
         peak_val = params[:peak_value].to_f.round(2)
@@ -429,7 +434,7 @@ module Api
           "timestamp" => Time.now.strftime("%H:%M:%S")
         }
 
-        if @@active_pool_session["active"] && @@active_pool_session["start_timestamp"]
+        if @@active_pool_session["start_timestamp"]
           if contact_sec > 0
             if pad_side == "SALIDA_META"
               @@active_pool_session["reaction_time"] = contact_sec
@@ -452,7 +457,7 @@ module Api
           sensor_triggered: sensor_num,
           peak_value: peak_val,
           contact_time: contact_sec,
-          active_session: @@active_pool_session["active"]
+          active_session: true
         }
       end
 
