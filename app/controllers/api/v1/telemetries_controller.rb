@@ -76,9 +76,9 @@ module Api
             publish_mqtt_async(telemetry)
 
             if telemetry.stroke_rate.to_f > 0
-              @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(2)
+              @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(3)
             elsif telemetry.uptime_sec.to_i > 0
-              @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(2)
+              @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(3)
             end
 
             render json: {
@@ -327,7 +327,7 @@ module Api
         end
 
         db = load_db
-        elapsed = [12.5, Time.now.to_f - @@active_pool_session["start_timestamp"].to_f].max.round(2)
+        elapsed = [12.5, Time.now.to_f - @@active_pool_session["start_timestamp"].to_f].max.round(3)
         dist_str = @@active_pool_session["distance"].to_s
         dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
         speed_ms = (dist_m.to_f / elapsed).round(2)
@@ -424,7 +424,7 @@ module Api
         pad_side = params[:pad_side] || "VUELTA_50M"
         sensor_num = params[:sensor_triggered].to_i
         peak_val = params[:peak_value].to_f.round(2)
-        contact_sec = params[:contact_time].to_f.round(2)
+        contact_sec = params[:contact_time].to_f.round(3)
 
         @@last_pad_touch = {
           "pad_side" => pad_side,
