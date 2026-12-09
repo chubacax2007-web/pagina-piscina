@@ -442,19 +442,19 @@ async function pollSmartwatchLive() {
       }
       if (padForceEl) padForceEl.textContent = `${liveForceN.toFixed(2)} N`;
       if (padWeightEl) padWeightEl.textContent = `${liveWeightKg.toFixed(2)} kg`;
-      if (padContactEl) padContactEl.textContent = `${liveContactSec.toFixed(2)} s`;
+      if (padContactEl) padContactEl.textContent = `${liveContactSec.toFixed(3)} s`;
       if (padMetaEl) padMetaEl.textContent = `${status.hand}`;
 
       if (bannerSwEl) {
-        bannerSwEl.textContent = `🟢 PAD FSR: ${liveForceN.toFixed(2)} N (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(2)} s)`;
+        bannerSwEl.textContent = `🟢 PAD FSR: ${liveForceN.toFixed(2)} N (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(3)} s)`;
         bannerSwEl.className = "text-xs font-black text-emerald-300";
       }
       if (badgeLiveEl) {
-        badgeLiveEl.textContent = `● Plataforma FSR Activa (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(2)} s)`;
+        badgeLiveEl.textContent = `● Plataforma FSR Activa (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(3)} s)`;
         badgeLiveEl.className = "bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full text-xs font-bold animate-pulse";
       }
       if (handEl) handEl.textContent = status.hand;
-      if (uptimeEl) uptimeEl.textContent = `${liveContactSec.toFixed(2)} s`;
+      if (uptimeEl) uptimeEl.textContent = `${liveContactSec.toFixed(3)} s`;
 
       const forceLeft = Number(status.force_left || liveForceN);
       const forceRight = Number(status.force_right || liveForceN);
@@ -472,7 +472,7 @@ async function pollSmartwatchLive() {
       }
       if (padForceEl) padForceEl.textContent = `${lastPeakN.toFixed(2)} N`;
       if (padWeightEl) padWeightEl.textContent = `${lastPeakKg.toFixed(2)} kg`;
-      if (padContactEl) padContactEl.textContent = `${lastContactSec.toFixed(2)} s`;
+      if (padContactEl) padContactEl.textContent = `${lastContactSec.toFixed(3)} s`;
       if (padMetaEl) padMetaEl.textContent = `${status.pad_side || "VUELTA_50M"} • ${status.pad_time || "--:--:--"}`;
     }
 
@@ -933,15 +933,15 @@ function updatePoolSessionUi() {
     }
 
     if (!ascendingTimerInterval) {
-      ascendingTimerInterval = setInterval(updateAscendingStopwatch, 100);
+      ascendingTimerInterval = setInterval(updateAscendingStopwatch, 10);
     }
   } else {
     dotEl.className = "w-3.5 h-3.5 rounded-full bg-amber-400";
     statusTextEl.textContent = "⚪ Sin sesión activa en piscina (Esperando inicio del Coach)";
     metaTextEl.textContent = "--";
-    document.getElementById("banner-stopwatch").textContent = "00:00.0";
+    document.getElementById("banner-stopwatch").textContent = "00:00.000";
     const coachTimerEl = document.getElementById("coach-ascending-timer");
-    if (coachTimerEl) coachTimerEl.textContent = "00:00.0";
+    if (coachTimerEl) coachTimerEl.textContent = "00:00.000";
     if (activeBoxEl) activeBoxEl.classList.add("hidden");
     if (startBtnEl) {
       startBtnEl.disabled = false;
@@ -960,10 +960,11 @@ function updatePoolSessionUi() {
 
 function updateAscendingStopwatch() {
   if (!poolSessionState.active || !poolSessionState.start_timestamp) return;
-  const elapsedSec = Math.max(0, (Date.now() / 1000) - poolSessionState.start_timestamp);
-  const minutes = Math.floor(elapsedSec / 60);
-  const seconds = (elapsedSec % 60).toFixed(1);
-  const formatted = String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(4, "0");
+  const totalMs = Math.max(0, Math.floor(Date.now() - (poolSessionState.start_timestamp * 1000)));
+  const minutes = Math.floor(totalMs / 60000);
+  const seconds = Math.floor((totalMs % 60000) / 1000);
+  const millis = totalMs % 1000;
+  const formatted = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
   document.getElementById("banner-stopwatch").textContent = formatted;
   const coachTimerEl = document.getElementById("coach-ascending-timer");
   if (coachTimerEl) coachTimerEl.textContent = formatted;
