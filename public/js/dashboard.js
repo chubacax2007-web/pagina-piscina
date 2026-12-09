@@ -453,13 +453,6 @@ async function pollSmartwatchLive() {
         badgeLiveEl.textContent = `● Plataforma FSR Activa (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(3)} s)`;
         badgeLiveEl.className = "bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full text-xs font-bold animate-pulse";
       }
-      if (handEl) handEl.textContent = status.hand;
-      if (uptimeEl) uptimeEl.textContent = `${liveContactSec.toFixed(3)} s`;
-
-      const forceLeft = Number(status.force_left || liveForceN);
-      const forceRight = Number(status.force_right || liveForceN);
-      document.getElementById("sw-force-avg").textContent = `${forceLeft.toFixed(1)} N / ${forceRight.toFixed(1)} N`;
-      document.getElementById("sw-force-disp").textContent = `Plataforma FSR: ${liveForceN.toFixed(2)} N (${liveWeightKg.toFixed(2)} kg)`;
       return;
     } else if ((status.pad_peak && status.pad_peak > 0) || (status.pad_contact_time && status.pad_contact_time > 0)) {
       const lastPeakN = Number(status.pad_peak || 0);
@@ -518,10 +511,20 @@ async function pollSmartwatchLive() {
       document.getElementById("sw-wrist-avg").textContent = `${status.shoulder_angle}°`;
       document.getElementById("sw-wrist-disp").textContent = `Mín: ${wristMin}° | Máx: ${wristMax}° (IQR: ${wristIqr}°)`;
 
-      const forceLeft = status.force_left || status.force_n || 0;
-      const forceRight = status.force_right || status.force_n || 0;
-      document.getElementById("sw-force-avg").textContent = `${forceLeft} N / ${forceRight} N`;
-      document.getElementById("sw-force-disp").textContent = `Lectura dinámica actual: ${status.force_n} N`;
+      const isLeftHand = status.is_left !== undefined
+        ? Boolean(status.is_left)
+        : (status.hand || "").toLowerCase().includes("izq");
+
+      const activeForce = Number(status.force_n || (isLeftHand ? status.force_left : status.force_right) || 0);
+      const forceLeft = isLeftHand ? activeForce : 0;
+      const forceRight = isLeftHand ? 0 : activeForce;
+
+      document.getElementById("sw-force-avg").textContent = isLeftHand
+        ? `${forceLeft} N / --`
+        : `-- / ${forceRight} N`;
+      document.getElementById("sw-force-disp").textContent = isLeftHand
+        ? `Mano Izquierda activa: ${forceLeft} N (Derecha sin sensor)`
+        : `Mano Derecha activa: ${forceRight} N (Izquierda sin sensor)`;
 
       const phaseEntry = status.phase_entry || 0;
       const phasePull = status.elbow_angle || 0;
@@ -532,8 +535,8 @@ async function pollSmartwatchLive() {
       document.getElementById("ref-angle-push").textContent = `${phasePush}°`;
 
       renderSmartwatchCharts(
-        [forceLeft, forceLeft, forceLeft, forceLeft, forceLeft, forceLeft],
-        [forceRight, forceRight, forceRight, forceRight, forceRight, forceRight],
+        isLeftHand ? [forceLeft, forceLeft, forceLeft, forceLeft, forceLeft, forceLeft] : [0, 0, 0, 0, 0, 0],
+        isLeftHand ? [0, 0, 0, 0, 0, 0] : [forceRight, forceRight, forceRight, forceRight, forceRight, forceRight],
         [phaseEntry, phasePull, phasePush]
       );
     } else {
@@ -661,7 +664,7 @@ function renderSessionsTable(sessions) {
       <td class="p-3 font-mono font-bold text-rose-700">${(s.turn_time || 1.15).toFixed(2)} s</td>
       <td class="p-3 font-mono font-bold text-emerald-700">${(s.stroke_rate || 55.4).toFixed(1)} spm</td>
       <td class="p-3 font-bold">${s.elbow_angle.avg}° / ${s.shoulder_angle.avg}°</td>
-      <td class="p-3 font-bold">${s.force_left.avg}N / ${s.force_right.avg}N</td>
+      <td class="p-3 font-bold">${s.force_left.avg > 0 ? s.force_left.avg + "N" : "--"} / ${s.force_right.avg > 0 ? s.force_right.avg + "N" : "--"}</td>
       <td class="p-3 text-right space-x-1 whitespace-nowrap">
         <button onclick="event.stopPropagation(); exportSessionPdf('${s.id}')" class="bg-rose-100 hover:bg-rose-200 text-rose-800 px-2.5 py-1 rounded-lg font-bold text-[11px]">PDF</button>
         <button onclick="event.stopPropagation(); exportSessionExcelTable('${s.id}')" class="bg-emerald-100 hover:bg-emerald-200 text-emerald-800 px-2.5 py-1 rounded-lg font-bold text-[11px]">Excel</button>
@@ -692,7 +695,7 @@ function inspectSessionDetail(sessionId) {
       <div>• <strong>Prueba:</strong> ${current.style} (${current.distance}) — <strong>${(current.stroke_rate || 55.4).toFixed(1)} spm</strong></div>
       <div>• <strong>Velocidad:</strong> ${current.speed_ms.toFixed(2)} m/s (<span class="${diffSpeed >= 0 ? "text-emerald-600" : "text-rose-600"} font-bold">${diffSpeed >= 0 ? "+" : ""}${diffSpeed} m/s</span>)</div>
       <div>• <strong>T. Reacción / Vuelta:</strong> ${(current.reaction_time || 0.62).toFixed(2)}s (${diffReaction}s) | ${(current.turn_time || 1.15).toFixed(2)}s (${diffTurn}s)</div>
-      <div>• <strong>Codo / Rot. Muñeca:</strong> ${current.elbow_angle.avg}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg}N - Der ${current.force_right.avg}N</div>
+      <div>• <strong>Codo / Rot. Muñeca:</strong> ${current.elbow_angle.avg}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg > 0 ? current.force_left.avg + "N" : "--"} - Der ${current.force_right.avg > 0 ? current.force_right.avg + "N" : "--"}</div>
     `;
   } else {
     summaryBody.innerHTML = `
@@ -713,8 +716,18 @@ function inspectSessionDetail(sessionId) {
   document.getElementById("sw-wrist-avg").textContent = `${current.shoulder_angle.avg}°`;
   document.getElementById("sw-wrist-disp").textContent = `Mín: ${current.shoulder_angle.min}° | Máx: ${current.shoulder_angle.max}° (IQR: ${current.shoulder_angle.iqr}°)`;
 
-  document.getElementById("sw-force-avg").textContent = `${current.force_left.avg} N / ${current.force_right.avg} N`;
-  document.getElementById("sw-force-disp").textContent = `Rango s/atípicos: ${current.force_left.min}-${current.force_right.max} N`;
+  const leftAvg = current.force_left.avg || 0;
+  const rightAvg = current.force_right.avg || 0;
+  if (leftAvg > 0 && rightAvg === 0) {
+    document.getElementById("sw-force-avg").textContent = `${leftAvg} N / --`;
+    document.getElementById("sw-force-disp").textContent = `Mano Izquierda: ${current.force_left.min}-${current.force_left.max} N (Derecha sin sensor)`;
+  } else if (rightAvg > 0 && leftAvg === 0) {
+    document.getElementById("sw-force-avg").textContent = `-- / ${rightAvg} N`;
+    document.getElementById("sw-force-disp").textContent = `Mano Derecha: ${current.force_right.min}-${current.force_right.max} N (Izquierda sin sensor)`;
+  } else {
+    document.getElementById("sw-force-avg").textContent = `${leftAvg} N / ${rightAvg} N`;
+    document.getElementById("sw-force-disp").textContent = `Rango s/atípicos: ${current.force_left.min}-${current.force_right.max} N`;
+  }
 
   document.getElementById("sw-speed-avg").textContent = `${current.speed_ms.toFixed(2)} m/s`;
   document.getElementById("sw-speed-disp").textContent = `Reacción: ${(current.reaction_time || 0.62).toFixed(2)}s | Vuelta: ${(current.turn_time || 1.15).toFixed(2)}s`;
