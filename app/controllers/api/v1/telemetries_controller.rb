@@ -25,15 +25,26 @@ module Api
         "timestamp" => "--:--:--"
       }
 
+      @@last_smartwatch_ping = {
+        "last_seen" => nil,
+        "hand" => "Izquierda (Left)",
+        "is_left" => true,
+        "battery" => 100,
+        "uptime_sec" => 0
+      }
+
       def index
         render json: Telemetry.order(id: :desc).limit(150)
       end
 
       def create
+        # Registra presencia y batería del smartwatch incluso sin sesión activa
+        record_smartwatch_ping!
+
         unless @@active_pool_session["active"]
           render json: {
             status: "ignored",
-            message: "Sin entrenamiento activo",
+            message: "Sin entrenamiento activo (ping registrado)",
             active_session: false,
             pool_session_active: false
           }, status: :ok
@@ -129,31 +140,44 @@ module Api
 
       def smartwatch_status
         last = Telemetry.order(id: :desc).first
-        connected = last && (Time.now - last.created_at) <= 20
+        db_connected = last && (Time.now - last.created_at) <= 20
+        ping_connected = @@last_smartwatch_ping["last_seen"] && (Time.now - @@last_smartwatch_ping["last_seen"]) <= 20
+        connected = !!(db_connected || ping_connected)
 
-        is_left = last.nil? || last.is_left.nil? ? true : last.is_left
-        active_force = last&.force_n.to_f > 0 ? last.force_n : (is_left ? (last&.force_left || 0) : (last&.force_right || 0))
+        if ping_connected && !db_connected
+          hand = @@last_smartwatch_ping["hand"]
+          is_left = @@last_smartwatch_ping["is_left"]
+          battery = @@last_smartwatch_ping["battery"]
+          uptime_sec = @@last_smartwatch_ping["uptime_sec"]
+          active_force = 0
+        else
+          hand = last&.hand || @@last_smartwatch_ping["hand"] || "Izquierda (Left)"
+          is_left = last.nil? || last.is_left.nil? ? @@last_smartwatch_ping["is_left"] : last.is_left
+          battery = last&.battery || @@last_smartwatch_ping["battery"] || 100
+          uptime_sec = last&.uptime_sec || @@last_smartwatch_ping["uptime_sec"] || 0
+          active_force = last&.force_n.to_f > 0 ? last.force_n : (is_left ? (last&.force_left || 0) : (last&.force_right || 0))
+        end
 
         render json: {
-          connected: !!connected,
-          hand: last&.hand || "Izquierda (Left)",
+          connected: connected,
+          hand: hand,
           is_left: is_left,
-          battery: last&.battery || 100,
-          uptime_sec: last&.uptime_sec || 0,
-          elbow_angle: last&.elbow_angle || 0,
-          elbow_min: last&.elbow_min || 0,
-          elbow_max: last&.elbow_max || 0,
-          shoulder_angle: last&.shoulder_angle || 0,
-          shoulder_min: last&.shoulder_min || 0,
-          shoulder_max: last&.shoulder_max || 0,
-          phase_entry: last&.phase_entry || 0,
-          phase_pull: last&.phase_pull || 0,
-          phase_push: last&.phase_push || 0,
+          battery: battery,
+          uptime_sec: uptime_sec,
+          elbow_angle: db_connected ? (last&.elbow_angle || 0) : 0,
+          elbow_min: db_connected ? (last&.elbow_min || 0) : 0,
+          elbow_max: db_connected ? (last&.elbow_max || 0) : 0,
+          shoulder_angle: db_connected ? (last&.shoulder_angle || 0) : 0,
+          shoulder_min: db_connected ? (last&.shoulder_min || 0) : 0,
+          shoulder_max: db_connected ? (last&.shoulder_max || 0) : 0,
+          phase_entry: db_connected ? (last&.phase_entry || 0) : 0,
+          phase_pull: db_connected ? (last&.phase_pull || 0) : 0,
+          phase_push: db_connected ? (last&.phase_push || 0) : 0,
           force_n: active_force,
           force_left: is_left ? active_force : 0,
           force_right: is_left ? 0 : active_force,
-          strokes: last&.strokes || 0,
-          stroke_rate: last&.stroke_rate || 55.4,
+          strokes: db_connected ? (last&.strokes || 0) : 0,
+          stroke_rate: db_connected ? (last&.stroke_rate || 55.4) : 0,
           pad_side: @@last_pad_touch["pad_side"],
           pad_sensor: @@last_pad_touch["sensor_triggered"],
           pad_peak: @@last_pad_touch["peak_value"],
@@ -470,6 +494,27 @@ module Api
       end
 
       private
+
+      def record_smartwatch_ping!
+        sample = if params[:samples].is_a?(Array) && params[:samples].any?
+                   params[:samples].last
+                 elsif params[:telemetry].is_a?(ActionController::Parameters)
+                   params[:telemetry]
+                 else
+                   params
+                 end
+
+        hand_val = sample[:hand].to_s
+        return if hand_val.start_with?("PAD_")
+
+        @@last_smartwatch_ping["last_seen"] = Time.now
+        @@last_smartwatch_ping["hand"] = hand_val unless hand_val.empty?
+        unless sample[:is_left].nil?
+          @@last_smartwatch_ping["is_left"] = ActiveModel::Type::Boolean.new.cast(sample[:is_left])
+        end
+        @@last_smartwatch_ping["battery"] = sample[:battery].to_i unless sample[:battery].nil?
+        @@last_smartwatch_ping["uptime_sec"] = sample[:uptime_sec].to_i unless sample[:uptime_sec].nil?
+      end
 
       def register_pad_lap!(contact_sec)
         return unless @@active_pool_session["active"] && @@active_pool_session["start_timestamp"]
