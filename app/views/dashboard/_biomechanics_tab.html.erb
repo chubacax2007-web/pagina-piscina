@@ -126,73 +126,79 @@
       </div>
     </div>
 
-    <!-- DYNAMIC BIOMECHANICAL POSTURE DIAGRAMS -->
-    <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-3">
-      <div class="flex justify-between items-center">
+    <!-- SINGLE CIRCULAR BIOMECHANICAL DIAGRAM (0° - 360°) -->
+    <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-4">
+      <div class="flex flex-wrap justify-between items-center gap-2">
         <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
-          <i data-lucide="scan-line" class="w-4 h-4 text-indigo-600"></i> Posturas Biomecánicas en Tiempo Real (Punto 0° en Muñeca / Brazo Recto)
+          <i data-lucide="compass" class="w-4 h-4 text-sky-600"></i> Ciclo Completo de la Muñeca (0° a 360°) y Ángulo de Codo en Tiempo Real
         </h3>
-        <span class="text-[11px] text-slate-500">Articulaciones sincronizadas en vivo con el MPU-9250</span>
+        <span class="text-[11px] text-slate-500">Sincronizado en vivo con el MPU-9250</span>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <!-- 1. Entrada y Agarre -->
-        <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
-          <div class="text-xs font-black text-slate-700 mb-2">1. Fase de Entrada y Agarre</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
-            <line x1="10" y1="65" x2="210" y2="65" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
-            <circle cx="70" cy="60" r="10" fill="#64748b"/>
-            <line x1="30" y1="65" x2="85" y2="65" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
-            <line x1="85" y1="65" x2="145" y2="45" stroke="#0284c7" stroke-width="5" stroke-linecap="round"/>
-            <g id="svg-arm-entry" style="transition: transform 0.25s ease-out;">
-              <line x1="145" y1="45" x2="195" y2="45" stroke="#0284c7" stroke-width="5" stroke-linecap="round"/>
-              <circle cx="195" cy="45" r="3.5" fill="#0369a1"/>
-            </g>
-            <circle cx="145" cy="45" r="4.5" fill="#dc2626"/>
-          </svg>
-          <div class="mt-2 bg-sky-50 border border-sky-200 px-3 py-1 rounded-full text-xs font-black text-sky-800">
-            Ángulo de Entrada: <span id="ref-angle-entry">0°</span>
-          </div>
-        </div>
 
-        <!-- 2. Tracción (Codo y Rotación de Muñeca) -->
-        <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
-          <div class="text-xs font-black text-slate-700 mb-2">2. Fase de Tracción (Codo y Rotación de Muñeca)</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
-            <line x1="10" y1="45" x2="210" y2="45" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
-            <circle cx="95" cy="42" r="10" fill="#64748b"/>
-            <line x1="45" y1="48" x2="110" y2="48" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
-            <line x1="110" y1="48" x2="145" y2="68" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
-            <g id="svg-arm-pull" style="transition: transform 0.25s ease-out;">
-              <line x1="145" y1="68" x2="145" y2="110" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
-              <g id="svg-wrist-pull" style="transition: transform 0.25s ease-out;">
-                <line x1="145" y1="110" x2="162" y2="110" stroke="#0ea5e9" stroke-width="4" stroke-linecap="round"/>
-              </g>
-              <circle cx="145" cy="110" r="3.5" fill="#0ea5e9"/>
-            </g>
-            <circle cx="145" cy="68" r="4.5" fill="#dc2626"/>
-          </svg>
-          <div class="mt-2 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full text-xs font-black text-indigo-800">
-            Codo / Rot. Muñeca: <span id="ref-angle-pull">0°</span> / <span id="ref-angle-wrist">0°</span>
-          </div>
-        </div>
+      <div class="bg-white p-4 rounded-2xl border flex flex-col items-center">
+        <svg viewBox="0 0 520 310" class="w-full max-w-xl h-auto">
+          <!-- Zona Bajo el Agua (Tracción) -->
+          <rect x="20" y="155" width="480" height="135" rx="8" fill="#e0f2fe" opacity="0.65"/>
 
-        <!-- 3. Empuje y Salida -->
-        <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
-          <div class="text-xs font-black text-slate-700 mb-2">3. Fase de Empuje y Salida</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
-            <line x1="10" y1="55" x2="210" y2="55" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
-            <circle cx="135" cy="50" r="10" fill="#64748b"/>
-            <line x1="75" y1="56" x2="145" y2="56" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
-            <line x1="120" y1="56" x2="85" y2="75" stroke="#059669" stroke-width="5" stroke-linecap="round"/>
-            <g id="svg-arm-push" style="transition: transform 0.25s ease-out;">
-              <line x1="85" y1="75" x2="40" y2="75" stroke="#059669" stroke-width="5" stroke-linecap="round"/>
-              <circle cx="40" cy="75" r="3.5" fill="#047857"/>
-            </g>
-            <circle cx="85" cy="75" r="4.5" fill="#dc2626"/>
-          </svg>
-          <div class="mt-2 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full text-xs font-black text-emerald-800">
-            Ángulo de Extensión: <span id="ref-angle-push">0°</span>
-          </div>
+          <!-- Etiquetas de Zona -->
+          <text x="32" y="34" font-size="11" font-weight="700" fill="#15803d">AIRE (Recobro)</text>
+          <text x="32" y="278" font-size="11" font-weight="700" fill="#0369a1">BAJO EL AGUA (Tracción)</text>
+
+          <!-- Línea de Superficie del Agua (0° - 180°) -->
+          <line x1="20" y1="155" x2="500" y2="155" stroke="#0284c7" stroke-width="2.5" stroke-dasharray="7 5"/>
+          <text x="488" y="176" text-anchor="end" font-size="11" font-weight="700" fill="#0369a1">Superficie del agua</text>
+          <text x="488" y="190" text-anchor="end" font-size="10" fill="#0369a1">(Línea 0°)</text>
+
+          <!-- Círculo punteado de trayectoria 0° a 360° -->
+          <circle cx="260" cy="155" r="95" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="3 5"/>
+
+          <!-- Flecha curva de dirección bajo el agua -->
+          <defs>
+            <marker id="arrowBlue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+            </marker>
+          </defs>
+          <path d="M 185 215 A 105 105 0 0 0 335 215" fill="none" stroke="#0369a1" stroke-width="2" marker-end="url(#arrowBlue)"/>
+
+          <!-- Etiquetas de ángulos cardinales -->
+          <text x="260" y="34" text-anchor="middle" font-size="11" font-weight="800" fill="#15803d">270°</text>
+          <text x="260" y="48" text-anchor="middle" font-size="10" fill="#15803d">(Aire arriba)</text>
+
+          <text x="150" y="132" text-anchor="end" font-size="11" font-weight="800" fill="#c2410c">0° / 360°</text>
+          <text x="150" y="146" text-anchor="end" font-size="10" fill="#c2410c">(Entrada)</text>
+
+          <text x="370" y="132" text-anchor="start" font-size="11" font-weight="800" fill="#7e22ce">180°</text>
+          <text x="370" y="146" text-anchor="start" font-size="10" fill="#7e22ce">(Salida atrás)</text>
+
+          <text x="260" y="274" text-anchor="middle" font-size="11" font-weight="800" fill="#0369a1">90°</text>
+          <text x="260" y="288" text-anchor="middle" font-size="10" fill="#0369a1">(Fondo)</text>
+
+          <!-- Brazo articulado dinámico: Hombro (H) -> Codo (C) -> Muñeca/Reloj (M) -->
+          <line id="svg-upper-arm" x1="260" y1="155" x2="212" y2="168" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
+          <line id="svg-forearm" x1="212" y1="168" x2="212" y2="225" stroke="#1d4ed8" stroke-width="6" stroke-linecap="round"/>
+
+          <!-- Articulaciones -->
+          <circle cx="260" cy="155" r="6" fill="#dc2626"/>
+          <text x="272" y="144" font-size="11" font-weight="800" fill="#dc2626">Hombro (H)</text>
+
+          <circle id="svg-elbow-dot" cx="212" cy="168" r="5.5" fill="#f97316"/>
+          <text id="svg-elbow-label" x="200" y="164" text-anchor="end" font-size="11" font-weight="800" fill="#ea580c">Codo (C)</text>
+
+          <circle id="svg-wrist-dot" cx="212" cy="225" r="5.5" fill="#0d9488"/>
+          <text id="svg-wrist-label" x="224" y="230" font-size="11" font-weight="800" fill="#0f766e">Muñeca / Reloj (M)</text>
+        </svg>
+
+        <!-- Indicadores numéricos en vivo -->
+        <div class="flex flex-wrap justify-center gap-2 mt-2">
+          <span class="bg-sky-50 border border-sky-200 px-3 py-1 rounded-full text-xs font-black text-sky-800">
+            Ciclo / Rot. Muñeca: <span id="ref-angle-wrist">0°</span>
+          </span>
+          <span class="bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full text-xs font-black text-indigo-800">
+            Ángulo Codo: <span id="ref-angle-pull">0°</span>
+          </span>
+          <span class="bg-slate-100 border border-slate-200 px-3 py-1 rounded-full text-xs font-bold text-slate-700">
+            Entrada: <span id="ref-angle-entry">0°</span> | Empuje: <span id="ref-angle-push">0°</span>
+          </span>
         </div>
       </div>
     </div>
