@@ -17,6 +17,35 @@ let pendingSessionPayload = null;
 let isPollingSmartwatch = false;
 let batteryAlertShown = false;
 
+let liveForceLeftBuffer = [0, 0, 0, 0, 0, 0];
+let liveForceRightBuffer = [0, 0, 0, 0, 0, 0];
+let liveElbowBuffer = [0, 0, 0, 0, 0, 0];
+let liveWristBuffer = [0, 0, 0, 0, 0, 0];
+
+function updatePostureDiagrams(entryDeg, pullDeg, wristDeg, pushDeg) {
+  const entryEl = document.getElementById("svg-arm-entry");
+  const pullEl = document.getElementById("svg-arm-pull");
+  const wristEl = document.getElementById("svg-wrist-pull");
+  const pushEl = document.getElementById("svg-arm-push");
+
+  if (entryEl) {
+    const rotEntry = Math.max(-45, Math.min(90, Number(entryDeg || 0)));
+    entryEl.setAttribute("transform", `rotate(${rotEntry} 145 45)`);
+  }
+  if (pullEl) {
+    const rotPull = 90 - Math.max(0, Math.min(180, Number(pullDeg || 90)));
+    pullEl.setAttribute("transform", `rotate(${rotPull} 145 68)`);
+  }
+  if (wristEl) {
+    const rotWrist = Math.max(-90, Math.min(90, Number(wristDeg || 0)));
+    wristEl.setAttribute("transform", `rotate(${rotWrist} 145 110)`);
+  }
+  if (pushEl) {
+    const rotPush = (Number(pushDeg || 150) - 150) * 0.6;
+    pushEl.setAttribute("transform", `rotate(${rotPush} 85 75)`);
+  }
+}
+
 function buildJsonHeaders() {
   const csrfMeta = document.querySelector('meta[name="csrf-token"]');
   const headers = { "Content-Type": "application/json" };
@@ -534,10 +563,24 @@ async function pollSmartwatchLive() {
       document.getElementById("ref-angle-wrist").textContent = `${status.shoulder_angle}°`;
       document.getElementById("ref-angle-push").textContent = `${phasePush}°`;
 
+      updatePostureDiagrams(phaseEntry, phasePull, status.shoulder_angle || 0, phasePush);
+
+      liveForceLeftBuffer.shift();
+      liveForceLeftBuffer.push(isLeftHand ? forceLeft : 0);
+      liveForceRightBuffer.shift();
+      liveForceRightBuffer.push(isLeftHand ? 0 : forceRight);
+
+      liveElbowBuffer.shift();
+      liveElbowBuffer.push(Number(status.elbow_angle || 0));
+      liveWristBuffer.shift();
+      liveWristBuffer.push(Number(status.shoulder_angle || 0));
+
       renderSmartwatchCharts(
-        isLeftHand ? [forceLeft, forceLeft, forceLeft, forceLeft, forceLeft, forceLeft] : [0, 0, 0, 0, 0, 0],
-        isLeftHand ? [0, 0, 0, 0, 0, 0] : [forceRight, forceRight, forceRight, forceRight, forceRight, forceRight],
-        [phaseEntry, phasePull, phasePush]
+        [...liveForceLeftBuffer],
+        [...liveForceRightBuffer],
+        [...liveElbowBuffer],
+        [...liveWristBuffer],
+        true
       );
     } else {
       if (bannerSwEl) {
@@ -737,10 +780,19 @@ function inspectSessionDetail(sessionId) {
   document.getElementById("ref-angle-wrist").textContent = `${current.shoulder_angle.avg}°`;
   document.getElementById("ref-angle-push").textContent = `${current.elbow_angle.phase_push}°`;
 
+  updatePostureDiagrams(
+    current.elbow_angle.phase_entry,
+    current.elbow_angle.phase_pull,
+    current.shoulder_angle.avg,
+    current.elbow_angle.phase_push
+  );
+
   renderSmartwatchCharts(
     current.force_left.strokes,
     current.force_right.strokes,
-    [current.elbow_angle.phase_entry, current.elbow_angle.phase_pull, current.elbow_angle.phase_push]
+    [current.elbow_angle.phase_entry, current.elbow_angle.phase_pull, current.elbow_angle.phase_push],
+    null,
+    false
   );
 }
 
@@ -749,7 +801,8 @@ function clearBiomechanicsView() {
   document.getElementById("sw-wrist-avg").textContent = "0°";
   document.getElementById("sw-force-avg").textContent = "0 N / 0 N";
   document.getElementById("sw-speed-avg").textContent = "0.00 m/s";
-  renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0]);
+  updatePostureDiagrams(0, 90, 0, 150);
+  renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0], null, false);
 }
 
 function renderComparisonChart(sessions) {
@@ -790,8 +843,11 @@ function renderComparisonChart(sessions) {
   });
 }
 
-function renderSmartwatchCharts(forceLeft, forceRight, angles) {
+function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = null, isLive = false) {
   if (forceChartInstance) {
+    forceChartInstance.data.labels = isLive
+      ? ["-5s", "-4s", "-3s", "-2s", "-1s", "Ahora"]
+      : ["Brazada 1", "Brazada 2", "Brazada 3", "Brazada 4", "Brazada 5", "Brazada 6"];
     forceChartInstance.data.datasets[0].data = forceLeft;
     forceChartInstance.data.datasets[1].data = forceRight;
     forceChartInstance.update("none");
@@ -810,24 +866,49 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles) {
     });
   }
 
-  if (angleChartInstance) {
-    angleChartInstance.data.datasets[0].data = angles;
-    angleChartInstance.update("none");
-  } else {
-    const angleContext = document.getElementById("chartSmartwatchAngle").getContext("2d");
-    angleChartInstance = new Chart(angleContext, {
-      type: "line",
-      data: {
-        labels: ["Fase 1 (Entrada)", "Fase 2 (Tracción EVF)", "Fase 3 (Empuje)"],
-        datasets: [{
+  const angleLabels = isLive
+    ? ["-5s", "-4s", "-3s", "-2s", "-1s", "Ahora"]
+    : ["Fase 1 (Entrada)", "Fase 2 (Tracción EVF)", "Fase 3 (Empuje)"];
+
+  const angleDatasets = isLive
+    ? [
+        {
+          label: "Codo (°)",
+          data: angles,
+          borderColor: "#6366f1",
+          backgroundColor: "rgba(99, 102, 241, 0.12)",
+          fill: true,
+          tension: 0.35
+        },
+        {
+          label: "Rot. Muñeca (°)",
+          data: wristAngles || [0, 0, 0, 0, 0, 0],
+          borderColor: "#0284c7",
+          backgroundColor: "rgba(2, 132, 199, 0.08)",
+          fill: false,
+          tension: 0.35
+        }
+      ]
+    : [
+        {
           label: "Ángulo Articular (°)",
           data: angles,
           borderColor: "#6366f1",
           backgroundColor: "rgba(99, 102, 241, 0.12)",
           fill: true,
           tension: 0.3
-        }]
-      },
+        }
+      ];
+
+  if (angleChartInstance) {
+    angleChartInstance.data.labels = angleLabels;
+    angleChartInstance.data.datasets = angleDatasets;
+    angleChartInstance.update("none");
+  } else {
+    const angleContext = document.getElementById("chartSmartwatchAngle").getContext("2d");
+    angleChartInstance = new Chart(angleContext, {
+      type: "line",
+      data: { labels: angleLabels, datasets: angleDatasets },
       options: { responsive: true, maintainAspectRatio: false, animation: false }
     });
   }
