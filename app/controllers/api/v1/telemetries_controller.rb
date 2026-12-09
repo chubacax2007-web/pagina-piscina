@@ -131,10 +131,13 @@ module Api
         last = Telemetry.order(id: :desc).first
         connected = last && (Time.now - last.created_at) <= 20
 
+        is_left = last.nil? || last.is_left.nil? ? true : last.is_left
+        active_force = last&.force_n.to_f > 0 ? last.force_n : (is_left ? (last&.force_left || 0) : (last&.force_right || 0))
+
         render json: {
           connected: !!connected,
           hand: last&.hand || "Izquierda (Left)",
-          is_left: last.nil? || last.is_left.nil? ? true : last.is_left,
+          is_left: is_left,
           battery: last&.battery || 100,
           uptime_sec: last&.uptime_sec || 0,
           elbow_angle: last&.elbow_angle || 0,
@@ -146,9 +149,9 @@ module Api
           phase_entry: last&.phase_entry || 0,
           phase_pull: last&.phase_pull || 0,
           phase_push: last&.phase_push || 0,
-          force_n: last&.force_n || 0,
-          force_left: last&.force_left || 0,
-          force_right: last&.force_right || 0,
+          force_n: active_force,
+          force_left: is_left ? active_force : 0,
+          force_right: is_left ? 0 : active_force,
           strokes: last&.strokes || 0,
           stroke_rate: last&.stroke_rate || 55.4,
           pad_side: @@last_pad_touch["pad_side"],
@@ -341,7 +344,7 @@ module Api
         speed_ms = (dist_m.to_f / elapsed).round(2)
         split_50 = (dist_m <= 50 ? elapsed : (elapsed / (dist_m / 50.0))).round(2)
 
-        last = Telemetry.order(id: :desc).first
+        last = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         sw_active = last && (Time.now - last.created_at) <= 60
 
         elbow_avg = (sw_active && last.elbow_angle.to_i > 0) ? last.elbow_angle : 89
@@ -352,8 +355,17 @@ module Api
         shoulder_min = (sw_active && last.shoulder_min.to_i > 0) ? last.shoulder_min : [0, shoulder_avg - 3].max
         shoulder_max = (sw_active && last.shoulder_max.to_i > 0) ? last.shoulder_max : [120, shoulder_avg + 3].min
 
-        f_left = (sw_active && last.force_left.to_i > 0) ? last.force_left : 428
-        f_right = (sw_active && last.force_right.to_i > 0) ? last.force_right : 436
+        is_left = last.nil? || last.is_left.nil? ? true : last.is_left
+        active_force = (sw_active && last.force_n.to_i > 0) ? last.force_n.to_i : 0
+
+        if is_left
+          f_left = (sw_active && last.force_left.to_i > 0) ? last.force_left.to_i : active_force
+          f_right = 0
+        else
+          f_left = 0
+          f_right = (sw_active && last.force_right.to_i > 0) ? last.force_right.to_i : active_force
+        end
+
         spm = (sw_active && last.stroke_rate.to_f > 0) ? last.stroke_rate.to_f : 55.6
 
         new_session = {
@@ -380,14 +392,14 @@ module Api
             "avg" => shoulder_avg, "min" => shoulder_min, "max" => shoulder_max,
             "iqr" => [1.5, ((shoulder_max - shoulder_min) * 0.5).round(1)].max
           },
-          "force_left" => {
+          "force_left" => f_left > 0 ? {
             "avg" => f_left, "min" => [0, f_left - 14].max, "max" => f_left + 14,
             "strokes" => [[0, f_left - 6].max, f_left + 2, [0, f_left - 3].max, f_left + 8, [0, f_left - 2].max, f_left + 2]
-          },
-          "force_right" => {
+          } : { "avg" => 0, "min" => 0, "max" => 0, "strokes" => [0, 0, 0, 0, 0, 0] },
+          "force_right" => f_right > 0 ? {
             "avg" => f_right, "min" => [0, f_right - 14].max, "max" => f_right + 14,
             "strokes" => [[0, f_right - 5].max, f_right + 3, [0, f_right - 2].max, f_right + 7, [0, f_right - 1].max, f_right + 3]
-          }
+          } : { "avg" => 0, "min" => 0, "max" => 0, "strokes" => [0, 0, 0, 0, 0, 0] }
         }
 
         db["sessions"] << new_session
