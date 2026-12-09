@@ -40,7 +40,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   loadInitialData();
-  setInterval(pollPoolSessionStatus, 3000);
+  setInterval(pollPoolSessionStatus, 1000);
   setInterval(pollSmartwatchLive, 1000);
 });
 
@@ -934,6 +934,19 @@ function updatePoolSessionUi() {
 
     if (!ascendingTimerInterval) {
       ascendingTimerInterval = setInterval(updateAscendingStopwatch, 10);
+    }
+
+    const speedAvgEl = document.getElementById("sw-speed-avg");
+    const speedDispEl = document.getElementById("sw-speed-disp");
+    const laps = Number(poolSessionState.laps || 0);
+    const lastSplit = Number(poolSessionState.last_lap_split || 0);
+    const liveSpeed = Number(poolSessionState.live_speed_ms || 0);
+
+    if (speedAvgEl) speedAvgEl.textContent = `${liveSpeed.toFixed(2)} m/s`;
+    if (speedDispEl) {
+      speedDispEl.textContent = laps > 0
+        ? `Vuelta #${laps} | Parcial: ${lastSplit.toFixed(3)} s`
+        : "En curso: esperando 1ª vuelta (A→B→A)";
     }
   } else {
     dotEl.className = "w-3.5 h-3.5 rounded-full bg-amber-400";
