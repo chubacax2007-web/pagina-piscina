@@ -47,16 +47,16 @@
         </div>
         <div class="bg-white p-3 rounded-xl border border-emerald-100 relative col-span-2 md:col-span-1">
           <div class="flex justify-between items-center">
-            <span class="text-[10px] text-slate-400 font-bold uppercase">Velocidad, Reacción y Vuelta</span>
+            <span class="text-[10px] text-slate-400 font-bold uppercase">Velocidad y Parcial de Vuelta</span>
             <div class="relative tooltip-trigger cursor-pointer">
               <span class="w-4 h-4 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[10px] font-black">?</span>
               <div class="tooltip-box absolute right-0 top-6 w-64 bg-slate-900 text-white p-3 rounded-xl text-[11px] z-50 shadow-xl">
-                <strong>Cronometría y Plataforma:</strong> Velocidad media (m/s), tiempo de reacción en salida y tiempo de contacto en pared de vuelta.
+                <strong>Cronometría y Plataforma (Punto A):</strong> Velocidad parcial en vivo (m/s) y tiempo de cada vuelta completa (A→B→A) al tocar la plataforma.
               </div>
             </div>
           </div>
           <div class="text-xl font-black text-emerald-600 mt-0.5" id="sw-speed-avg">0.00 m/s</div>
-          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="sw-speed-disp">Reacción: 0.60s | Vuelta: 1.15s</div>
+          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="sw-speed-disp">Vuelta #0 | Parcial: 0.000 s</div>
         </div>
       </div>
     </div>
@@ -126,40 +126,49 @@
       </div>
     </div>
 
-    <!-- STATIC REFERENCE DIAGRAMS WITH DYNAMIC ANGLE OVERLAY -->
+    <!-- DYNAMIC BIOMECHANICAL POSTURE DIAGRAMS -->
     <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-3">
       <div class="flex justify-between items-center">
         <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
-          <i data-lucide="scan-line" class="w-4 h-4 text-indigo-600"></i> Posturas Biomecánicas de Referencia con Ángulo Actualizado (Punto 0° en Muñeca / Brazo Recto)
+          <i data-lucide="scan-line" class="w-4 h-4 text-indigo-600"></i> Posturas Biomecánicas en Tiempo Real (Punto 0° en Muñeca / Brazo Recto)
         </h3>
-        <span class="text-[11px] text-slate-500">Diagramas estáticos de referencia con superposición dinámica de medición</span>
+        <span class="text-[11px] text-slate-500">Articulaciones sincronizadas en vivo con el MPU-9250</span>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <!-- 1. Entrada y Agarre -->
         <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
           <div class="text-xs font-black text-slate-700 mb-2">1. Fase de Entrada y Agarre</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28">
+          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
             <line x1="10" y1="65" x2="210" y2="65" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
             <circle cx="70" cy="60" r="10" fill="#64748b"/>
             <line x1="30" y1="65" x2="85" y2="65" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
             <line x1="85" y1="65" x2="145" y2="45" stroke="#0284c7" stroke-width="5" stroke-linecap="round"/>
-            <line x1="145" y1="45" x2="190" y2="68" stroke="#0284c7" stroke-width="5" stroke-linecap="round"/>
-            <path d="M 120 53 A 25 25 0 0 1 165 56" fill="none" stroke="#dc2626" stroke-width="2.5"/>
-            <circle cx="145" cy="45" r="4" fill="#dc2626"/>
+            <g id="svg-arm-entry" style="transition: transform 0.25s ease-out;">
+              <line x1="145" y1="45" x2="195" y2="45" stroke="#0284c7" stroke-width="5" stroke-linecap="round"/>
+              <circle cx="195" cy="45" r="3.5" fill="#0369a1"/>
+            </g>
+            <circle cx="145" cy="45" r="4.5" fill="#dc2626"/>
           </svg>
           <div class="mt-2 bg-sky-50 border border-sky-200 px-3 py-1 rounded-full text-xs font-black text-sky-800">
             Ángulo de Entrada: <span id="ref-angle-entry">0°</span>
           </div>
         </div>
 
+        <!-- 2. Tracción (Codo y Rotación de Muñeca) -->
         <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
           <div class="text-xs font-black text-slate-700 mb-2">2. Fase de Tracción (Codo y Rotación de Muñeca)</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28">
+          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
             <line x1="10" y1="45" x2="210" y2="45" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
             <circle cx="95" cy="42" r="10" fill="#64748b"/>
             <line x1="45" y1="48" x2="110" y2="48" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
             <line x1="110" y1="48" x2="145" y2="68" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
-            <line x1="145" y1="68" x2="145" y2="115" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
-            <path d="M 128 58 A 20 20 0 0 0 145 90" fill="none" stroke="#dc2626" stroke-width="2.5"/>
+            <g id="svg-arm-pull" style="transition: transform 0.25s ease-out;">
+              <line x1="145" y1="68" x2="145" y2="110" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
+              <g id="svg-wrist-pull" style="transition: transform 0.25s ease-out;">
+                <line x1="145" y1="110" x2="162" y2="110" stroke="#0ea5e9" stroke-width="4" stroke-linecap="round"/>
+              </g>
+              <circle cx="145" cy="110" r="3.5" fill="#0ea5e9"/>
+            </g>
             <circle cx="145" cy="68" r="4.5" fill="#dc2626"/>
           </svg>
           <div class="mt-2 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full text-xs font-black text-indigo-800">
@@ -167,16 +176,19 @@
           </div>
         </div>
 
+        <!-- 3. Empuje y Salida -->
         <div class="bg-white p-4 rounded-2xl border flex flex-col items-center text-center">
           <div class="text-xs font-black text-slate-700 mb-2">3. Fase de Empuje y Salida</div>
-          <svg viewBox="0 0 220 130" class="w-48 h-28">
+          <svg viewBox="0 0 220 130" class="w-48 h-28 overflow-visible">
             <line x1="10" y1="55" x2="210" y2="55" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>
             <circle cx="135" cy="50" r="10" fill="#64748b"/>
             <line x1="75" y1="56" x2="145" y2="56" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
             <line x1="120" y1="56" x2="85" y2="75" stroke="#059669" stroke-width="5" stroke-linecap="round"/>
-            <line x1="85" y1="75" x2="45" y2="68" stroke="#059669" stroke-width="5" stroke-linecap="round"/>
-            <path d="M 102 65 A 22 22 0 0 1 68 72" fill="none" stroke="#dc2626" stroke-width="2.5"/>
-            <circle cx="85" cy="75" r="4" fill="#dc2626"/>
+            <g id="svg-arm-push" style="transition: transform 0.25s ease-out;">
+              <line x1="85" y1="75" x2="40" y2="75" stroke="#059669" stroke-width="5" stroke-linecap="round"/>
+              <circle cx="40" cy="75" r="3.5" fill="#047857"/>
+            </g>
+            <circle cx="85" cy="75" r="4.5" fill="#dc2626"/>
           </svg>
           <div class="mt-2 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full text-xs font-black text-emerald-800">
             Ángulo de Extensión: <span id="ref-angle-push">0°</span>
