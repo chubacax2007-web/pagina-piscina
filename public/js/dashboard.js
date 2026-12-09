@@ -173,7 +173,7 @@ function exportSessionPdf(sessionId) {
     head: [["Parametro Biomecanico", "Promedio", "Minimo", "Maximo", "Dispersion (IQR)", "Referencia Tecnica"]],
     body: [
       ["Angulo de Codo (Traccion EVF)", `${targetSession.elbow_angle.avg} deg`, `${targetSession.elbow_angle.min} deg`, `${targetSession.elbow_angle.max} deg`, `${targetSession.elbow_angle.iqr} deg`, "Optimo: 85 - 95 deg"],
-      ["Angulo de Muneca (Flexion)", `${targetSession.shoulder_angle.avg} deg`, `${targetSession.shoulder_angle.min} deg`, `${targetSession.shoulder_angle.max} deg`, `${targetSession.shoulder_angle.iqr} deg`, "Optimo: 10 - 45 deg"],
+      ["Angulo de Rotacion de Muneca", `${targetSession.shoulder_angle.avg} deg`, `${targetSession.shoulder_angle.min} deg`, `${targetSession.shoulder_angle.max} deg`, `${targetSession.shoulder_angle.iqr} deg`, "Optimo: 10 - 45 deg"],
       ["Angulos por Fase (Entrada / Traccion / Empuje)", `${targetSession.elbow_angle.phase_entry} deg`, `${targetSession.elbow_angle.phase_pull} deg`, `${targetSession.elbow_angle.phase_push} deg`, "-", "3 Fases de Brazada"],
       ["Fuerza Propulsiva Brazo Izquierdo", `${targetSession.force_left.avg} N`, `${targetSession.force_left.min} N`, `${targetSession.force_left.max} N`, "-", "Filtro IQR Aplicado"],
       ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetria: ${asymmetryPct}%`]
@@ -187,7 +187,7 @@ function exportSessionPdf(sessionId) {
   doc.text("4. Diagnostico Tecnico Automatizado:", 14, doc.lastAutoTable.finalY + 12);
   doc.setFontSize(10);
   doc.setFont("helvetica", "normal");
-  const diagnosisText = `El atleta ${targetSession.athlete} registro una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${(targetSession.stroke_rate || 55.4).toFixed(1)} brazadas/min. El tiempo de reaccion en salida fue de ${(targetSession.reaction_time || 0.62).toFixed(2)} s y el viraje en pared de 50m tomo ${(targetSession.turn_time || 1.15).toFixed(2)} s. La traccion de codo promedio (${targetSession.elbow_angle.avg} grados) y el angulo de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
+  const diagnosisText = `El atleta ${targetSession.athlete} registro una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${(targetSession.stroke_rate || 55.4).toFixed(1)} brazadas/min. El tiempo de reaccion en salida fue de ${(targetSession.reaction_time || 0.62).toFixed(2)} s y el viraje en pared de 50m tomo ${(targetSession.turn_time || 1.15).toFixed(2)} s. La traccion de codo promedio (${targetSession.elbow_angle.avg} grados) y el angulo de rotacion de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
   const wrappedDiagnosis = doc.splitTextToSize(diagnosisText, 182);
   doc.text(wrappedDiagnosis, 14, doc.lastAutoTable.finalY + 19);
 
@@ -266,7 +266,7 @@ function exportSessionExcelTable(sessionId) {
     ["3. Análisis Biomecánico Articular y Propulsivo (Wearable MPU-9250)", "", "", "", "", ""],
     ["Parámetro Biomecánico", "Promedio", "Mínimo", "Máximo", "Dispersión (IQR)", "Referencia Técnica"],
     ["Ángulo de Codo (Tracción EVF)", `${targetSession.elbow_angle.avg}°`, `${targetSession.elbow_angle.min}°`, `${targetSession.elbow_angle.max}°`, `${targetSession.elbow_angle.iqr}°`, "Óptimo: 85° - 95°"],
-    ["Ángulo de Muñeca (Flexión)", `${targetSession.shoulder_angle.avg}°`, `${targetSession.shoulder_angle.min}°`, `${targetSession.shoulder_angle.max}°`, `${targetSession.shoulder_angle.iqr}°`, "Óptimo: 10° - 45°"],
+    ["Ángulo de Rotación de Muñeca", `${targetSession.shoulder_angle.avg}°`, `${targetSession.shoulder_angle.min}°`, `${targetSession.shoulder_angle.max}°`, `${targetSession.shoulder_angle.iqr}°`, "Óptimo: 10° - 45°"],
     ["Ángulos por Fase (Entrada / Tracción / Empuje)", `${targetSession.elbow_angle.phase_entry}°`, `${targetSession.elbow_angle.phase_pull}°`, `${targetSession.elbow_angle.phase_push}°`, "-", "3 Fases de Brazada"],
     ["Fuerza Propulsiva Brazo Izquierdo", `${targetSession.force_left.avg} N`, `${targetSession.force_left.min} N`, `${targetSession.force_left.max} N`, "-", "Filtro IQR Aplicado"],
     ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetría: ${asymmetryPct}%`],
@@ -312,7 +312,7 @@ function exportSessionExcelTable(sessionId) {
     "ID Sesión", "Atleta Evaluado", "Fecha", "Estilo Oficial", "Distancia (m)",
     "Tiempo Total (s)", "Parcial 50m (s)", "T. Reacción (s)", "T. Vuelta (s)",
     "Velocidad (m/s)", "Frecuencia (spm)", "Codo Prom (°)", "Codo Mín (°)",
-    "Codo Máx (°)", "Codo IQR (°)", "Muñeca Prom (°)", "Fuerza Izq (N)", "Fuerza Der (N)"
+    "Codo Máx (°)", "Codo IQR (°)", "Rot. Muñeca Prom (°)", "Fuerza Izq (N)", "Fuerza Der (N)"
   ];
 
   const masterSheetRows = [
@@ -372,7 +372,7 @@ function exportSessionExcelTable(sessionId) {
     { wch: 16 }, { wch: 20 }, { wch: 13 }, { wch: 16 }, { wch: 14 },
     { wch: 15 }, { wch: 15 }, { wch: 15 }, { wch: 14 }, { wch: 15 },
     { wch: 16 }, { wch: 14 }, { wch: 13 }, { wch: 13 }, { wch: 13 },
-    { wch: 16 }, { wch: 15 }, { wch: 15 }
+    { wch: 20 }, { wch: 15 }, { wch: 15 }
   ];
 
   for (let col = 0; col < 18; col++) {
@@ -692,7 +692,7 @@ function inspectSessionDetail(sessionId) {
       <div>• <strong>Prueba:</strong> ${current.style} (${current.distance}) — <strong>${(current.stroke_rate || 55.4).toFixed(1)} spm</strong></div>
       <div>• <strong>Velocidad:</strong> ${current.speed_ms.toFixed(2)} m/s (<span class="${diffSpeed >= 0 ? "text-emerald-600" : "text-rose-600"} font-bold">${diffSpeed >= 0 ? "+" : ""}${diffSpeed} m/s</span>)</div>
       <div>• <strong>T. Reacción / Vuelta:</strong> ${(current.reaction_time || 0.62).toFixed(2)}s (${diffReaction}s) | ${(current.turn_time || 1.15).toFixed(2)}s (${diffTurn}s)</div>
-      <div>• <strong>Codo / Muñeca:</strong> ${current.elbow_angle.avg}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg}N - Der ${current.force_right.avg}N</div>
+      <div>• <strong>Codo / Rot. Muñeca:</strong> ${current.elbow_angle.avg}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg}N - Der ${current.force_right.avg}N</div>
     `;
   } else {
     summaryBody.innerHTML = `
