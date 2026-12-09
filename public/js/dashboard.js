@@ -23,26 +23,56 @@ let liveElbowBuffer = [0, 0, 0, 0, 0, 0];
 let liveWristBuffer = [0, 0, 0, 0, 0, 0];
 
 function updatePostureDiagrams(entryDeg, pullDeg, wristDeg, pushDeg) {
-  const entryEl = document.getElementById("svg-arm-entry");
-  const pullEl = document.getElementById("svg-arm-pull");
-  const wristEl = document.getElementById("svg-wrist-pull");
-  const pushEl = document.getElementById("svg-arm-push");
+  const upperArm = document.getElementById("svg-upper-arm");
+  const forearm = document.getElementById("svg-forearm");
+  const elbowDot = document.getElementById("svg-elbow-dot");
+  const elbowLabel = document.getElementById("svg-elbow-label");
+  const wristDot = document.getElementById("svg-wrist-dot");
+  const wristLabel = document.getElementById("svg-wrist-label");
+  if (!upperArm || !forearm) return;
 
-  if (entryEl) {
-    const rotEntry = Math.max(-45, Math.min(90, Number(entryDeg || 0)));
-    entryEl.setAttribute("transform", `rotate(${rotEntry} 145 45)`);
+  const cx = 260;
+  const cy = 155;
+  const L1 = 50; // Brazo (Hombro -> Codo)
+  const L2 = 50; // Antebrazo (Codo -> Muñeca)
+
+  // Ciclo de 0° a 360° (0° = izquierda, 90° = fondo, 180° = derecha, 270° = aire arriba)
+  const cycleDeg = ((Number(wristDeg || 0) % 360) + 360) % 360;
+  const rad = (cycleDeg * Math.PI) / 180;
+
+  // Flexión anatómica del codo (0° = recto, 90° = escuadra)
+  const bend = Math.max(0, Math.min(150, Number(pullDeg || 90)));
+  const alpha = ((bend / 2) * Math.PI) / 180;
+  const dist = Math.sqrt(L1 * L1 + L2 * L2 + 2 * L1 * L2 * Math.cos((bend * Math.PI) / 180));
+
+  const ex = cx - L1 * Math.cos(rad - alpha);
+  const ey = cy + L1 * Math.sin(rad - alpha);
+  const wx = cx - dist * Math.cos(rad);
+  const wy = cy + dist * Math.sin(rad);
+
+  upperArm.setAttribute("x2", ex.toFixed(1));
+  upperArm.setAttribute("y2", ey.toFixed(1));
+
+  forearm.setAttribute("x1", ex.toFixed(1));
+  forearm.setAttribute("y1", ey.toFixed(1));
+  forearm.setAttribute("x2", wx.toFixed(1));
+  forearm.setAttribute("y2", wy.toFixed(1));
+
+  if (elbowDot) {
+    elbowDot.setAttribute("cx", ex.toFixed(1));
+    elbowDot.setAttribute("cy", ey.toFixed(1));
   }
-  if (pullEl) {
-    const rotPull = 90 - Math.max(0, Math.min(180, Number(pullDeg || 90)));
-    pullEl.setAttribute("transform", `rotate(${rotPull} 145 68)`);
+  if (elbowLabel) {
+    elbowLabel.setAttribute("x", (ex - 10).toFixed(1));
+    elbowLabel.setAttribute("y", (ey - 4).toFixed(1));
   }
-  if (wristEl) {
-    const rotWrist = Math.max(-90, Math.min(90, Number(wristDeg || 0)));
-    wristEl.setAttribute("transform", `rotate(${rotWrist} 145 110)`);
+  if (wristDot) {
+    wristDot.setAttribute("cx", wx.toFixed(1));
+    wristDot.setAttribute("cy", wy.toFixed(1));
   }
-  if (pushEl) {
-    const rotPush = (Number(pushDeg || 150) - 150) * 0.6;
-    pushEl.setAttribute("transform", `rotate(${rotPush} 85 75)`);
+  if (wristLabel) {
+    wristLabel.setAttribute("x", (wx + 10).toFixed(1));
+    wristLabel.setAttribute("y", (wy + 5).toFixed(1));
   }
 }
 
