@@ -12,7 +12,9 @@ module Api
       @@active_pool_session = {
         "active" => false, "athlete" => nil, "style" => nil,
         "distance" => nil, "coach" => nil, "routine_title" => nil,
-        "start_timestamp" => nil, "reaction_time" => 0.62, "turn_time" => 1.18
+        "start_timestamp" => nil, "last_lap_timestamp" => nil,
+        "laps" => 0, "last_lap_split" => 0.0, "live_speed_ms" => 0.0,
+        "reaction_time" => 0.0, "turn_time" => 0.0
       }
 
       @@last_pad_touch = {
@@ -69,22 +71,22 @@ module Api
         attrs = telemetry_params.to_h
         is_pad = attrs["hand"].to_s.start_with?("PAD_")
 
-        # 2) Plataforma de carga (PAD_): se guarda individualmente sin interpolar
+        # 2) Plataforma de carga (PAD_): se guarda individualmente y registra vuelta en vivo
         if is_pad
           telemetry = Telemetry.new(attrs)
           if telemetry.save
             publish_mqtt_async(telemetry)
 
-            if telemetry.stroke_rate.to_f > 0
-              @@active_pool_session["turn_time"] = telemetry.stroke_rate.to_f.round(3)
-            elsif telemetry.uptime_sec.to_i > 0
-              @@active_pool_session["turn_time"] = telemetry.uptime_sec.to_f.round(3)
-            end
+            contact_sec = telemetry.stroke_rate.to_f > 0 ? telemetry.stroke_rate.to_f : telemetry.uptime_sec.to_f
+            register_pad_lap!(contact_sec)
 
             render json: {
               status: "ok",
               active_session: true,
-              pool_session_active: true
+              pool_session_active: true,
+              laps: @@active_pool_session["laps"],
+              last_lap_split: @@active_pool_session["last_lap_split"],
+              live_speed_ms: @@active_pool_session["live_speed_ms"]
             }, status: :ok
           else
             render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
@@ -306,6 +308,8 @@ module Api
         if @@active_pool_session["active"]
           return render json: { status: "error", message: "Ya existe un entrenamiento activo en piscina." }, status: :bad_request
         end
+
+        now_f = Time.now.to_f
         @@active_pool_session = {
           "active" => true,
           "athlete" => params[:athlete],
@@ -313,9 +317,13 @@ module Api
           "distance" => params[:distance] || "50 m",
           "coach" => session.dig(:user, "name") || params[:coach] || "Pepe Gómez",
           "routine_title" => params[:routine_title] || "Sesión en Piscina",
-          "start_timestamp" => Time.now.to_f,
-          "reaction_time" => 0.61,
-          "turn_time" => 1.15
+          "start_timestamp" => now_f,
+          "last_lap_timestamp" => now_f,
+          "laps" => 0,
+          "last_lap_split" => 0.0,
+          "live_speed_ms" => 0.0,
+          "reaction_time" => 0.0,
+          "turn_time" => 0.0
         }
         render json: { status: "success", session: @@active_pool_session }
       end
@@ -357,8 +365,8 @@ module Api
           "distance_m" => dist_m,
           "time_sec" => elapsed,
           "split_50m" => split_50,
-          "reaction_time" => @@active_pool_session["reaction_time"] || 0.61,
-          "turn_time" => @@active_pool_session["turn_time"] || 1.15,
+          "reaction_time" => @@active_pool_session["reaction_time"] || 0.0,
+          "turn_time" => @@active_pool_session["turn_time"] || 0.0,
           "stroke_rate" => spm.round(1),
           "speed_ms" => speed_ms,
           "elbow_angle" => {
@@ -434,22 +442,7 @@ module Api
           "timestamp" => Time.now.strftime("%H:%M:%S")
         }
 
-        if @@active_pool_session["start_timestamp"]
-          if contact_sec > 0
-            if pad_side == "SALIDA_META"
-              @@active_pool_session["reaction_time"] = contact_sec
-            else
-              @@active_pool_session["turn_time"] = contact_sec
-            end
-          else
-            elapsed = Time.now.to_f - @@active_pool_session["start_timestamp"].to_f
-            if elapsed < 3.0 && pad_side == "SALIDA_META"
-              @@active_pool_session["reaction_time"] = [[0.45, elapsed].max, 0.85].min.round(2)
-            elsif pad_side == "VUELTA_50M"
-              @@active_pool_session["turn_time"] = (1.05 + (peak_val.to_i % 30) * 0.01).round(2)
-            end
-          end
-        end
+        register_pad_lap!(contact_sec)
 
         render json: {
           status: "ok",
@@ -457,11 +450,37 @@ module Api
           sensor_triggered: sensor_num,
           peak_value: peak_val,
           contact_time: contact_sec,
+          laps: @@active_pool_session["laps"],
+          last_lap_split: @@active_pool_session["last_lap_split"],
+          live_speed_ms: @@active_pool_session["live_speed_ms"],
           active_session: true
         }
       end
 
       private
+
+      def register_pad_lap!(contact_sec)
+        return unless @@active_pool_session["active"] && @@active_pool_session["start_timestamp"]
+
+        now_f = Time.now.to_f
+        @@active_pool_session["turn_time"] = contact_sec.to_f.round(3) if contact_sec.to_f > 0
+
+        last_ts = (@@active_pool_session["last_lap_timestamp"] || @@active_pool_session["start_timestamp"]).to_f
+        split = (now_f - last_ts).round(3)
+
+        # Filtro anti-rebote de 3 s (evita contar doble si el ESP32 envía a 2 rutas por el mismo toque)
+        if split >= 3.0
+          @@active_pool_session["laps"] = @@active_pool_session["laps"].to_i + 1
+          @@active_pool_session["last_lap_split"] = split
+          @@active_pool_session["last_lap_timestamp"] = now_f
+
+          # Distancia de 1 vuelta (A -> B -> A): 50 m por defecto (piscina de 25 m), o la distancia elegida si es menor
+          dist_str = @@active_pool_session["distance"].to_s
+          dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
+          lap_distance = dist_m < 50 ? dist_m.to_f : 50.0
+          @@active_pool_session["live_speed_ms"] = (lap_distance / split).round(2)
+        end
+      end
 
       def publish_mqtt_async(telemetry)
         Thread.new do
