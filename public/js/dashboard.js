@@ -19,10 +19,10 @@ let batteryAlertShown = false;
 
 let liveForceLeftBuffer = [0, 0, 0, 0, 0, 0];
 let liveForceRightBuffer = [0, 0, 0, 0, 0, 0];
-let liveElbowBuffer = [0, 0, 0, 0, 0, 0];
+let liveArmBuffer = [0, 0, 0, 0, 0, 0];
 let liveWristBuffer = [0, 0, 0, 0, 0, 0];
 
-function updatePostureDiagrams(entryDeg, pullDeg, wristDeg, pushDeg) {
+function updatePostureDiagrams(cycleDeg) {
   const upperArm = document.getElementById("svg-upper-arm");
   const forearm = document.getElementById("svg-forearm");
   const elbowDot = document.getElementById("svg-elbow-dot");
@@ -33,22 +33,18 @@ function updatePostureDiagrams(entryDeg, pullDeg, wristDeg, pushDeg) {
 
   const cx = 260;
   const cy = 155;
-  const L1 = 50; // Brazo (Hombro -> Codo)
-  const L2 = 50; // Antebrazo (Codo -> Muñeca)
+  const L1 = 48;
+  const L2 = 47;
 
-  // Ciclo de 0° a 360° (0° = izquierda, 90° = fondo, 180° = derecha, 270° = aire arriba)
-  const cycleDeg = ((Number(wristDeg || 0) % 360) + 360) % 360;
-  const rad = (cycleDeg * Math.PI) / 180;
+  // Ciclo completo 0° a 360°:
+  // 0° = izquierda (Entrada), 90° = abajo (Fondo), 180° = derecha (Salida atrás), 270° = arriba (Aire)
+  const deg = ((Number(cycleDeg ?? 0) % 360) + 360) % 360;
+  const rad = (deg * Math.PI) / 180;
 
-  // Flexión anatómica del codo (0° = recto, 90° = escuadra)
-  const bend = Math.max(0, Math.min(150, Number(pullDeg || 90)));
-  const alpha = ((bend / 2) * Math.PI) / 180;
-  const dist = Math.sqrt(L1 * L1 + L2 * L2 + 2 * L1 * L2 * Math.cos((bend * Math.PI) / 180));
-
-  const ex = cx - L1 * Math.cos(rad - alpha);
-  const ey = cy + L1 * Math.sin(rad - alpha);
-  const wx = cx - dist * Math.cos(rad);
-  const wy = cy + dist * Math.sin(rad);
+  const ex = cx - L1 * Math.cos(rad);
+  const ey = cy + L1 * Math.sin(rad);
+  const wx = cx - (L1 + L2) * Math.cos(rad);
+  const wy = cy + (L1 + L2) * Math.sin(rad);
 
   upperArm.setAttribute("x2", ex.toFixed(1));
   upperArm.setAttribute("y2", ey.toFixed(1));
@@ -63,16 +59,20 @@ function updatePostureDiagrams(entryDeg, pullDeg, wristDeg, pushDeg) {
     elbowDot.setAttribute("cy", ey.toFixed(1));
   }
   if (elbowLabel) {
-    elbowLabel.setAttribute("x", (ex - 10).toFixed(1));
-    elbowLabel.setAttribute("y", (ey - 4).toFixed(1));
+    const leftSide = ex <= cx;
+    elbowLabel.setAttribute("text-anchor", leftSide ? "end" : "start");
+    elbowLabel.setAttribute("x", (leftSide ? ex - 10 : ex + 10).toFixed(1));
+    elbowLabel.setAttribute("y", (ey < cy ? ey - 6 : ey + 4).toFixed(1));
   }
   if (wristDot) {
     wristDot.setAttribute("cx", wx.toFixed(1));
     wristDot.setAttribute("cy", wy.toFixed(1));
   }
   if (wristLabel) {
-    wristLabel.setAttribute("x", (wx + 10).toFixed(1));
-    wristLabel.setAttribute("y", (wy + 5).toFixed(1));
+    const leftSide = wx < cx;
+    wristLabel.setAttribute("text-anchor", leftSide ? "end" : "start");
+    wristLabel.setAttribute("x", (leftSide ? wx - 10 : wx + 10).toFixed(1));
+    wristLabel.setAttribute("y", (wy < cy ? wy - 8 : wy + 14).toFixed(1));
   }
 }
 
@@ -138,14 +138,14 @@ function dismissAlert() {
 function triggerSampleAlert() {
   const session = selectedSession || {
     athlete: activeAthlete || "Mario Peinado",
-    elbow_angle: { avg: 84 },
+    elbow_angle: { phase_pull: 90, avg: 90 },
     force_left: { avg: 410 },
     force_right: { avg: 448 }
   };
   showNotificationAlert(
     "ALERTA TÉCNICA & TELEMETRÍA IoT",
     `Umbral Crítico Detectado — ${session.athlete}`,
-    `Asimetría de fuerza de tracción detectada (${session.force_left.avg} N Izq vs. ${session.force_right.avg} N Der) y caída de codo en fase de agarre (${session.elbow_angle.avg}° < 86° recomendado).`
+    `Asimetría de fuerza de tracción detectada (${session.force_left.avg} N Izq vs. ${session.force_right.avg} N Der) en ángulo de brazo (${session.elbow_angle.phase_pull ?? session.elbow_angle.avg}°).`
   );
 }
 
@@ -211,10 +211,10 @@ function exportSessionPdf(sessionId) {
     body: [[
       `${targetSession.time_sec.toFixed(2)} s`,
       `${targetSession.split_50m.toFixed(2)} s`,
-      `${(targetSession.reaction_time || 0.62).toFixed(2)} s`,
-      `${(targetSession.turn_time || 1.15).toFixed(2)} s`,
+      `${(targetSession.reaction_time ?? 0).toFixed(2)} s`,
+      `${(targetSession.turn_time ?? 0).toFixed(2)} s`,
       `${targetSession.speed_ms.toFixed(2)} m/s`,
-      `${(targetSession.stroke_rate || 55.4).toFixed(1)} braz/min`
+      `${Number(targetSession.stroke_rate ?? 0).toFixed(1)} braz/min`
     ]],
     theme: "striped",
     headStyles: { fillColor: [5, 150, 105] }
@@ -226,14 +226,15 @@ function exportSessionPdf(sessionId) {
 
   const asymmetry = Math.abs(targetSession.force_left.avg - targetSession.force_right.avg);
   const asymmetryPct = ((asymmetry / Math.max(1, targetSession.force_right.avg)) * 100).toFixed(1);
+  const armAngle = targetSession.elbow_angle.phase_pull ?? targetSession.elbow_angle.avg;
 
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 16,
     head: [["Parametro Biomecanico", "Promedio", "Minimo", "Maximo", "Dispersion (IQR)", "Referencia Tecnica"]],
     body: [
-      ["Angulo de Codo (Traccion EVF)", `${targetSession.elbow_angle.avg} deg`, `${targetSession.elbow_angle.min} deg`, `${targetSession.elbow_angle.max} deg`, `${targetSession.elbow_angle.iqr} deg`, "Optimo: 85 - 95 deg"],
-      ["Angulo de Rotacion de Muneca", `${targetSession.shoulder_angle.avg} deg`, `${targetSession.shoulder_angle.min} deg`, `${targetSession.shoulder_angle.max} deg`, `${targetSession.shoulder_angle.iqr} deg`, "Optimo: 10 - 45 deg"],
-      ["Angulos por Fase (Entrada / Traccion / Empuje)", `${targetSession.elbow_angle.phase_entry} deg`, `${targetSession.elbow_angle.phase_pull} deg`, `${targetSession.elbow_angle.phase_push} deg`, "-", "3 Fases de Brazada"],
+      ["Angulo de Brazo (Ciclo 0 - 360 deg)", `${armAngle} deg`, `${targetSession.elbow_angle.min} deg`, `${targetSession.elbow_angle.max} deg`, `${targetSession.elbow_angle.iqr} deg`, "Ciclo: 0 - 360 deg"],
+      ["Pronacion / Supinacion de Muneca", `${targetSession.shoulder_angle.avg} deg`, `${targetSession.shoulder_angle.min} deg`, `${targetSession.shoulder_angle.max} deg`, `${targetSession.shoulder_angle.iqr} deg`, "Rango: 0 - 180 deg"],
+      ["Fases de Brazada (Entrada / Ciclo / Empuje)", `${targetSession.elbow_angle.phase_entry} deg`, `${armAngle} deg`, `${targetSession.elbow_angle.phase_push} deg`, "-", "3 Fases de Brazada"],
       ["Fuerza Propulsiva Brazo Izquierdo", `${targetSession.force_left.avg} N`, `${targetSession.force_left.min} N`, `${targetSession.force_left.max} N`, "-", "Filtro IQR Aplicado"],
       ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetria: ${asymmetryPct}%`]
     ],
@@ -246,7 +247,7 @@ function exportSessionPdf(sessionId) {
   doc.text("4. Diagnostico Tecnico Automatizado:", 14, doc.lastAutoTable.finalY + 12);
   doc.setFontSize(10);
   doc.setFont("helvetica", "normal");
-  const diagnosisText = `El atleta ${targetSession.athlete} registro una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${(targetSession.stroke_rate || 55.4).toFixed(1)} brazadas/min. El tiempo de reaccion en salida fue de ${(targetSession.reaction_time || 0.62).toFixed(2)} s y el viraje en pared de 50m tomo ${(targetSession.turn_time || 1.15).toFixed(2)} s. La traccion de codo promedio (${targetSession.elbow_angle.avg} grados) y el angulo de rotacion de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
+  const diagnosisText = `El atleta ${targetSession.athlete} registro una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} brazadas/min. El tiempo de reaccion en salida fue de ${(targetSession.reaction_time ?? 0).toFixed(2)} s y el viraje en pared de 50m tomo ${(targetSession.turn_time ?? 0).toFixed(2)} s. El angulo de brazo (${armAngle} grados) y la pronacion/supinacion de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
   const wrappedDiagnosis = doc.splitTextToSize(diagnosisText, 182);
   doc.text(wrappedDiagnosis, 14, doc.lastAutoTable.finalY + 19);
 
@@ -302,6 +303,7 @@ function exportSessionExcelTable(sessionId) {
 
   const asymmetry = Math.abs(targetSession.force_left.avg - targetSession.force_right.avg);
   const asymmetryPct = ((asymmetry / Math.max(1, targetSession.force_right.avg)) * 100).toFixed(1);
+  const armAngle = targetSession.elbow_angle.phase_pull ?? targetSession.elbow_angle.avg;
 
   const summarySheetRows = [
     ["SWiiTroom - Reporte Biomecánico y Cronométrico (Formato Tabla)", "", "", "", "", ""],
@@ -316,22 +318,22 @@ function exportSessionExcelTable(sessionId) {
     [
       `${targetSession.time_sec.toFixed(2)} s`,
       `${targetSession.split_50m.toFixed(2)} s`,
-      `${(targetSession.reaction_time || 0.62).toFixed(2)} s`,
-      `${(targetSession.turn_time || 1.15).toFixed(2)} s`,
+      `${(targetSession.reaction_time ?? 0).toFixed(2)} s`,
+      `${(targetSession.turn_time ?? 0).toFixed(2)} s`,
       `${targetSession.speed_ms.toFixed(2)} m/s`,
-      `${(targetSession.stroke_rate || 55.4).toFixed(1)} spm`
+      `${Number(targetSession.stroke_rate ?? 0).toFixed(1)} spm`
     ],
     ["", "", "", "", "", ""],
     ["3. Análisis Biomecánico Articular y Propulsivo (Wearable MPU-9250)", "", "", "", "", ""],
     ["Parámetro Biomecánico", "Promedio", "Mínimo", "Máximo", "Dispersión (IQR)", "Referencia Técnica"],
-    ["Ángulo de Codo (Tracción EVF)", `${targetSession.elbow_angle.avg}°`, `${targetSession.elbow_angle.min}°`, `${targetSession.elbow_angle.max}°`, `${targetSession.elbow_angle.iqr}°`, "Óptimo: 85° - 95°"],
-    ["Ángulo de Rotación de Muñeca", `${targetSession.shoulder_angle.avg}°`, `${targetSession.shoulder_angle.min}°`, `${targetSession.shoulder_angle.max}°`, `${targetSession.shoulder_angle.iqr}°`, "Óptimo: 10° - 45°"],
-    ["Ángulos por Fase (Entrada / Tracción / Empuje)", `${targetSession.elbow_angle.phase_entry}°`, `${targetSession.elbow_angle.phase_pull}°`, `${targetSession.elbow_angle.phase_push}°`, "-", "3 Fases de Brazada"],
+    ["Ángulo de Brazo (Ciclo 0° - 360°)", `${armAngle}°`, `${targetSession.elbow_angle.min}°`, `${targetSession.elbow_angle.max}°`, `${targetSession.elbow_angle.iqr}°`, "Ciclo: 0° - 360°"],
+    ["Pronación / Supinación de Muñeca", `${targetSession.shoulder_angle.avg}°`, `${targetSession.shoulder_angle.min}°`, `${targetSession.shoulder_angle.max}°`, `${targetSession.shoulder_angle.iqr}°`, "Rango: 0° - 180°"],
+    ["Fases de Brazada (Entrada / Ciclo / Empuje)", `${targetSession.elbow_angle.phase_entry}°`, `${armAngle}°`, `${targetSession.elbow_angle.phase_push}°`, "-", "3 Fases de Brazada"],
     ["Fuerza Propulsiva Brazo Izquierdo", `${targetSession.force_left.avg} N`, `${targetSession.force_left.min} N`, `${targetSession.force_left.max} N`, "-", "Filtro IQR Aplicado"],
     ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetría: ${asymmetryPct}%`],
     ["", "", "", "", "", ""],
     ["4. Diagnóstico Técnico Automatizado", "", "", "", "", ""],
-    [`El atleta ${targetSession.athlete} registró una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${(targetSession.stroke_rate || 55.4).toFixed(1)} braz/min, reacción de ${(targetSession.reaction_time || 0.62).toFixed(2)} s y vuelta de ${(targetSession.turn_time || 1.15).toFixed(2)} s.`, "", "", "", "", ""]
+    [`El atleta ${targetSession.athlete} registró una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} braz/min, reacción de ${(targetSession.reaction_time ?? 0).toFixed(2)} s y vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s.`, "", "", "", "", ""]
   ];
 
   const summarySheet = XLSX.utils.aoa_to_sheet(summarySheetRows);
@@ -370,8 +372,8 @@ function exportSessionExcelTable(sessionId) {
   const masterHeaders = [
     "ID Sesión", "Atleta Evaluado", "Fecha", "Estilo Oficial", "Distancia (m)",
     "Tiempo Total (s)", "Parcial 50m (s)", "T. Reacción (s)", "T. Vuelta (s)",
-    "Velocidad (m/s)", "Frecuencia (spm)", "Codo Prom (°)", "Codo Mín (°)",
-    "Codo Máx (°)", "Codo IQR (°)", "Rot. Muñeca Prom (°)", "Fuerza Izq (N)", "Fuerza Der (N)"
+    "Velocidad (m/s)", "Frecuencia (spm)", "Brazo (°)", "Brazo Mín (°)",
+    "Brazo Máx (°)", "Brazo IQR (°)", "Pron./Sup. Muñeca (°)", "Fuerza Izq (N)", "Fuerza Der (N)"
   ];
 
   const masterSheetRows = [
@@ -388,11 +390,11 @@ function exportSessionExcelTable(sessionId) {
       session.distance_m,
       Number(session.time_sec.toFixed(2)),
       Number(session.split_50m.toFixed(2)),
-      Number((session.reaction_time || 0.62).toFixed(2)),
-      Number((session.turn_time || 1.15).toFixed(2)),
+      Number((session.reaction_time ?? 0).toFixed(2)),
+      Number((session.turn_time ?? 0).toFixed(2)),
       Number(session.speed_ms.toFixed(2)),
-      Number((session.stroke_rate || 55.4).toFixed(1)),
-      session.elbow_angle.avg,
+      Number(Number(session.stroke_rate ?? 0).toFixed(1)),
+      session.elbow_angle.phase_pull ?? session.elbow_angle.avg,
       session.elbow_angle.min,
       session.elbow_angle.max,
       session.elbow_angle.iqr,
@@ -412,11 +414,11 @@ function exportSessionExcelTable(sessionId) {
     averageColumn(s => s.distance_m || 50),
     averageColumn(s => s.time_sec),
     averageColumn(s => s.split_50m),
-    averageColumn(s => s.reaction_time || 0.62),
-    averageColumn(s => s.turn_time || 1.15),
+    averageColumn(s => s.reaction_time ?? 0),
+    averageColumn(s => s.turn_time ?? 0),
     averageColumn(s => s.speed_ms),
-    averageColumn(s => s.stroke_rate || 55.4),
-    averageColumn(s => s.elbow_angle.avg),
+    averageColumn(s => Number(s.stroke_rate ?? 0)),
+    averageColumn(s => s.elbow_angle.phase_pull ?? s.elbow_angle.avg),
     averageColumn(s => s.elbow_angle.min),
     averageColumn(s => s.elbow_angle.max),
     averageColumn(s => s.elbow_angle.iqr),
@@ -535,9 +537,6 @@ async function pollSmartwatchLive() {
       batteryEl.className = `text-xs font-black px-3 py-1 rounded-full border bg-white ${status.battery <= 20 ? "text-rose-600 border-rose-300" : "text-emerald-700"}`;
     }
     if (uptimeEl) uptimeEl.textContent = `${status.uptime_sec} s`;
-    if (spmEl && status.stroke_rate > 0) {
-      spmEl.textContent = `${status.stroke_rate.toFixed(1)} braz/min`;
-    }
 
     if (status.connected && !isPadPacket && status.battery <= 20 && !batteryAlertShown) {
       batteryAlertShown = true;
@@ -549,6 +548,11 @@ async function pollSmartwatchLive() {
     }
 
     if (status.connected) {
+      const liveSpm = Number(status.stroke_rate ?? 0);
+      if (spmEl) {
+        spmEl.textContent = `${liveSpm.toFixed(1)} braz/min`;
+      }
+
       if (bannerSwEl) {
         bannerSwEl.textContent = `🟢 ${status.hand} (${status.battery}%)`;
         bannerSwEl.className = "text-xs font-black text-emerald-300";
@@ -558,12 +562,13 @@ async function pollSmartwatchLive() {
         badgeLiveEl.className = "bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full text-xs font-bold animate-pulse";
       }
 
-      const elbowMin = status.elbow_min || 0;
-      const elbowMax = status.elbow_max || 0;
-      const elbowIqr = ((elbowMax - elbowMin) * 0.5).toFixed(1);
-      document.getElementById("sw-elbow-avg").textContent = `${status.elbow_angle}°`;
-      document.getElementById("sw-elbow-disp").textContent = `Mín: ${elbowMin}° | Máx: ${elbowMax}° (IQR: ${elbowIqr}°)`;
+      // Ángulo completo del brazo (0° - 360°)
+      const armCycle360 = ((Number(status.phase_pull ?? 0) % 360) + 360) % 360;
+      const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
+      document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
+      document.getElementById("sw-elbow-disp").textContent = `Zona: ${armZone} | Rango: 0° - 360°`;
 
+      // Pronación / Supinación de muñeca (0° - 180°)
       const wristMin = status.shoulder_min || 0;
       const wristMax = status.shoulder_max || 0;
       const wristIqr = ((wristMax - wristMin) * 0.5).toFixed(1);
@@ -586,29 +591,28 @@ async function pollSmartwatchLive() {
         : `Mano Derecha activa: ${forceRight} N (Izquierda sin sensor)`;
 
       const phaseEntry = status.phase_entry || 0;
-      const phasePull = status.elbow_angle || 0;
       const phasePush = status.phase_push || 0;
       document.getElementById("ref-angle-entry").textContent = `${phaseEntry}°`;
-      document.getElementById("ref-angle-pull").textContent = `${phasePull}°`;
-      document.getElementById("ref-angle-wrist").textContent = `${status.shoulder_angle}°`;
+      document.getElementById("ref-angle-pull").textContent = `${armCycle360}° (${armZone})`;
+      document.getElementById("ref-angle-wrist").textContent = `${status.shoulder_angle || 0}°`;
       document.getElementById("ref-angle-push").textContent = `${phasePush}°`;
 
-      updatePostureDiagrams(phaseEntry, phasePull, status.shoulder_angle || 0, phasePush);
+      updatePostureDiagrams(armCycle360);
 
       liveForceLeftBuffer.shift();
       liveForceLeftBuffer.push(isLeftHand ? forceLeft : 0);
       liveForceRightBuffer.shift();
       liveForceRightBuffer.push(isLeftHand ? 0 : forceRight);
 
-      liveElbowBuffer.shift();
-      liveElbowBuffer.push(Number(status.elbow_angle || 0));
+      liveArmBuffer.shift();
+      liveArmBuffer.push(armCycle360);
       liveWristBuffer.shift();
       liveWristBuffer.push(Number(status.shoulder_angle || 0));
 
       renderSmartwatchCharts(
         [...liveForceLeftBuffer],
         [...liveForceRightBuffer],
-        [...liveElbowBuffer],
+        [...liveArmBuffer],
         [...liveWristBuffer],
         true
       );
@@ -687,13 +691,13 @@ function applySessionFilters() {
   const totalMeters = athleteSessions.reduce((acc, s) => acc + (s.distance_m || 0), 0);
   const totalSeconds = athleteSessions.reduce((acc, s) => acc + (s.time_sec || 0), 0);
   const avgReaction = athleteSessions.length
-    ? athleteSessions.reduce((acc, s) => acc + (s.reaction_time || 0.62), 0) / athleteSessions.length
+    ? athleteSessions.reduce((acc, s) => acc + (s.reaction_time ?? 0), 0) / athleteSessions.length
     : 0;
   const avgTurn = athleteSessions.length
-    ? athleteSessions.reduce((acc, s) => acc + (s.turn_time || 1.15), 0) / athleteSessions.length
+    ? athleteSessions.reduce((acc, s) => acc + (s.turn_time ?? 0), 0) / athleteSessions.length
     : 0;
   const avgStrokeRate = athleteSessions.length
-    ? athleteSessions.reduce((acc, s) => acc + (s.stroke_rate || 55.0), 0) / athleteSessions.length
+    ? athleteSessions.reduce((acc, s) => acc + Number(s.stroke_rate ?? 0), 0) / athleteSessions.length
     : 0;
 
   document.getElementById("stat-distance").textContent = (totalMeters / 1000).toFixed(2) + " km";
@@ -733,10 +737,10 @@ function renderSessionsTable(sessions) {
       <td class="p-3 font-bold text-slate-900">${s.id} <span class="block text-[10px] text-slate-400 font-normal">${s.date}</span></td>
       <td class="p-3 font-bold text-indigo-700">${s.style} <span class="block text-[10px] text-emerald-700">${s.distance}</span></td>
       <td class="p-3 font-mono font-black text-slate-900">${s.time_sec.toFixed(2)} s <span class="block text-[10px] text-sky-700">${s.speed_ms.toFixed(2)} m/s</span></td>
-      <td class="p-3 font-mono font-bold text-amber-700">${(s.reaction_time || 0.62).toFixed(2)} s</td>
-      <td class="p-3 font-mono font-bold text-rose-700">${(s.turn_time || 1.15).toFixed(2)} s</td>
-      <td class="p-3 font-mono font-bold text-emerald-700">${(s.stroke_rate || 55.4).toFixed(1)} spm</td>
-      <td class="p-3 font-bold">${s.elbow_angle.avg}° / ${s.shoulder_angle.avg}°</td>
+      <td class="p-3 font-mono font-bold text-amber-700">${(s.reaction_time ?? 0).toFixed(2)} s</td>
+      <td class="p-3 font-mono font-bold text-rose-700">${(s.turn_time ?? 0).toFixed(2)} s</td>
+      <td class="p-3 font-mono font-bold text-emerald-700">${Number(s.stroke_rate ?? 0).toFixed(1)} spm</td>
+      <td class="p-3 font-bold">${s.elbow_angle.phase_pull ?? s.elbow_angle.avg}° / ${s.shoulder_angle.avg}°</td>
       <td class="p-3 font-bold">${s.force_left.avg > 0 ? s.force_left.avg + "N" : "--"} / ${s.force_right.avg > 0 ? s.force_right.avg + "N" : "--"}</td>
       <td class="p-3 text-right space-x-1 whitespace-nowrap">
         <button onclick="event.stopPropagation(); exportSessionPdf('${s.id}')" class="bg-rose-100 hover:bg-rose-200 text-rose-800 px-2.5 py-1 rounded-lg font-bold text-[11px]">PDF</button>
@@ -758,33 +762,35 @@ function inspectSessionDetail(sessionId) {
   const previous = index > 0 ? athleteSessions[index - 1] : null;
   selectedSession = current;
 
+  const currentSpm = Number(current.stroke_rate ?? 0);
+  const armAngle = current.elbow_angle.phase_pull ?? current.elbow_angle.avg;
   const summaryBody = document.getElementById("comparison-summary-body");
   if (previous) {
     const diffSpeed = (current.speed_ms - previous.speed_ms).toFixed(2);
-    const diffReaction = ((current.reaction_time || 0.62) - (previous.reaction_time || 0.62)).toFixed(2);
-    const diffTurn = ((current.turn_time || 1.15) - (previous.turn_time || 1.15)).toFixed(2);
+    const diffReaction = ((current.reaction_time ?? 0) - (previous.reaction_time ?? 0)).toFixed(2);
+    const diffTurn = ((current.turn_time ?? 0) - (previous.turn_time ?? 0)).toFixed(2);
     summaryBody.innerHTML = `
       <div class="font-bold text-sky-800">Sesión ${current.id} (${current.date}) vs. ${previous.id}</div>
-      <div>• <strong>Prueba:</strong> ${current.style} (${current.distance}) — <strong>${(current.stroke_rate || 55.4).toFixed(1)} spm</strong></div>
+      <div>• <strong>Prueba:</strong> ${current.style} (${current.distance}) — <strong>${currentSpm.toFixed(1)} spm</strong></div>
       <div>• <strong>Velocidad:</strong> ${current.speed_ms.toFixed(2)} m/s (<span class="${diffSpeed >= 0 ? "text-emerald-600" : "text-rose-600"} font-bold">${diffSpeed >= 0 ? "+" : ""}${diffSpeed} m/s</span>)</div>
-      <div>• <strong>T. Reacción / Vuelta:</strong> ${(current.reaction_time || 0.62).toFixed(2)}s (${diffReaction}s) | ${(current.turn_time || 1.15).toFixed(2)}s (${diffTurn}s)</div>
-      <div>• <strong>Codo / Rot. Muñeca:</strong> ${current.elbow_angle.avg}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg > 0 ? current.force_left.avg + "N" : "--"} - Der ${current.force_right.avg > 0 ? current.force_right.avg + "N" : "--"}</div>
+      <div>• <strong>T. Reacción / Vuelta:</strong> ${(current.reaction_time ?? 0).toFixed(2)}s (${diffReaction}s) | ${(current.turn_time ?? 0).toFixed(2)}s (${diffTurn}s)</div>
+      <div>• <strong>Brazo / Pron.-Sup.:</strong> ${armAngle}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg > 0 ? current.force_left.avg + "N" : "--"} - Der ${current.force_right.avg > 0 ? current.force_right.avg + "N" : "--"}</div>
     `;
   } else {
     summaryBody.innerHTML = `
       <div class="font-bold text-sky-800">Sesión ${current.id} (${current.date})</div>
       <div>• <strong>Prueba:</strong> ${current.style} (${current.distance})</div>
-      <div>• <strong>T. Reacción:</strong> ${(current.reaction_time || 0.62).toFixed(2)} s | <strong>T. Vuelta:</strong> ${(current.turn_time || 1.15).toFixed(2)} s</div>
-      <div>• <strong>Frecuencia:</strong> ${(current.stroke_rate || 55.4).toFixed(1)} braz/min</div>
+      <div>• <strong>T. Reacción:</strong> ${(current.reaction_time ?? 0).toFixed(2)} s | <strong>T. Vuelta:</strong> ${(current.turn_time ?? 0).toFixed(2)} s</div>
+      <div>• <strong>Frecuencia:</strong> ${currentSpm.toFixed(1)} braz/min</div>
     `;
   }
 
   document.getElementById("smartwatch-session-subtitle").textContent =
-    `Sesión seleccionada: ${current.id} (${current.date}) — ${current.style} (${current.distance}) | Frecuencia: ${(current.stroke_rate || 55.4).toFixed(1)} spm`;
+    `Sesión seleccionada: ${current.id} (${current.date}) — ${current.style} (${current.distance}) | Frecuencia: ${currentSpm.toFixed(1)} spm`;
 
-  document.getElementById("sw-live-spm").textContent = `${(current.stroke_rate || 55.4).toFixed(1)} braz/min`;
-  document.getElementById("sw-elbow-avg").textContent = `${current.elbow_angle.avg}°`;
-  document.getElementById("sw-elbow-disp").textContent = `Mín: ${current.elbow_angle.min}° | Máx: ${current.elbow_angle.max}° (IQR: ${current.elbow_angle.iqr}°)`;
+  document.getElementById("sw-live-spm").textContent = `${currentSpm.toFixed(1)} braz/min`;
+  document.getElementById("sw-elbow-avg").textContent = `${armAngle}°`;
+  document.getElementById("sw-elbow-disp").textContent = `Mín: ${current.elbow_angle.min}° | Máx: ${current.elbow_angle.max}° (Ciclo 0° - 360°)`;
 
   document.getElementById("sw-wrist-avg").textContent = `${current.shoulder_angle.avg}°`;
   document.getElementById("sw-wrist-disp").textContent = `Mín: ${current.shoulder_angle.min}° | Máx: ${current.shoulder_angle.max}° (IQR: ${current.shoulder_angle.iqr}°)`;
@@ -803,35 +809,31 @@ function inspectSessionDetail(sessionId) {
   }
 
   document.getElementById("sw-speed-avg").textContent = `${current.speed_ms.toFixed(2)} m/s`;
-  document.getElementById("sw-speed-disp").textContent = `Reacción: ${(current.reaction_time || 0.62).toFixed(2)}s | Vuelta: ${(current.turn_time || 1.15).toFixed(2)}s`;
+  document.getElementById("sw-speed-disp").textContent = `Reacción: ${(current.reaction_time ?? 0).toFixed(2)}s | Vuelta: ${(current.turn_time ?? 0).toFixed(2)}s`;
 
   document.getElementById("ref-angle-entry").textContent = `${current.elbow_angle.phase_entry}°`;
-  document.getElementById("ref-angle-pull").textContent = `${current.elbow_angle.phase_pull}°`;
+  document.getElementById("ref-angle-pull").textContent = `${armAngle}°`;
   document.getElementById("ref-angle-wrist").textContent = `${current.shoulder_angle.avg}°`;
   document.getElementById("ref-angle-push").textContent = `${current.elbow_angle.phase_push}°`;
 
-  updatePostureDiagrams(
-    current.elbow_angle.phase_entry,
-    current.elbow_angle.phase_pull,
-    current.shoulder_angle.avg,
-    current.elbow_angle.phase_push
-  );
+  updatePostureDiagrams(armAngle);
 
   renderSmartwatchCharts(
     current.force_left.strokes,
     current.force_right.strokes,
-    [current.elbow_angle.phase_entry, current.elbow_angle.phase_pull, current.elbow_angle.phase_push],
+    [current.elbow_angle.phase_entry, armAngle, current.elbow_angle.phase_push],
     null,
     false
   );
 }
 
 function clearBiomechanicsView() {
+  document.getElementById("sw-live-spm").textContent = "0.0 braz/min";
   document.getElementById("sw-elbow-avg").textContent = "0°";
   document.getElementById("sw-wrist-avg").textContent = "0°";
   document.getElementById("sw-force-avg").textContent = "0 N / 0 N";
   document.getElementById("sw-speed-avg").textContent = "0.00 m/s";
-  updatePostureDiagrams(0, 90, 0, 150);
+  updatePostureDiagrams(0);
   renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0], null, false);
 }
 
@@ -846,14 +848,14 @@ function renderComparisonChart(sessions) {
       datasets: [
         {
           label: "Frecuencia de Brazada (spm)",
-          data: sessions.length ? sessions.map(s => s.stroke_rate || 55) : [0],
+          data: sessions.length ? sessions.map(s => Number(s.stroke_rate ?? 0)) : [0],
           backgroundColor: "#0284c7",
           borderRadius: 6,
           yAxisID: "y"
         },
         {
-          label: "Ángulo Codo Promedio (°)",
-          data: sessions.length ? sessions.map(s => s.elbow_angle.avg) : [0],
+          label: "Ángulo de Brazo (°)",
+          data: sessions.length ? sessions.map(s => s.elbow_angle.phase_pull ?? s.elbow_angle.avg) : [0],
           type: "line",
           borderColor: "#4f46e5",
           backgroundColor: "#4f46e5",
@@ -867,7 +869,7 @@ function renderComparisonChart(sessions) {
       maintainAspectRatio: false,
       scales: {
         y: { type: "linear", position: "left", title: { display: true, text: "Frec. Brazada (spm)" } },
-        y1: { type: "linear", position: "right", title: { display: true, text: "Ángulo Codo (°)" }, grid: { drawOnChartArea: false } }
+        y1: { type: "linear", position: "right", title: { display: true, text: "Ángulo de Brazo (°)" }, grid: { drawOnChartArea: false } }
       }
     }
   });
@@ -898,12 +900,12 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
 
   const angleLabels = isLive
     ? ["-5s", "-4s", "-3s", "-2s", "-1s", "Ahora"]
-    : ["Fase 1 (Entrada)", "Fase 2 (Tracción EVF)", "Fase 3 (Empuje)"];
+    : ["Fase 1 (Entrada)", "Fase 2 (Ciclo Brazo)", "Fase 3 (Empuje)"];
 
   const angleDatasets = isLive
     ? [
         {
-          label: "Codo (°)",
+          label: "Brazo (0° - 360°)",
           data: angles,
           borderColor: "#6366f1",
           backgroundColor: "rgba(99, 102, 241, 0.12)",
@@ -911,7 +913,7 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
           tension: 0.35
         },
         {
-          label: "Rot. Muñeca (°)",
+          label: "Pron./Sup. Muñeca (°)",
           data: wristAngles || [0, 0, 0, 0, 0, 0],
           borderColor: "#0284c7",
           backgroundColor: "rgba(2, 132, 199, 0.08)",
@@ -921,7 +923,7 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
       ]
     : [
         {
-          label: "Ángulo Articular (°)",
+          label: "Ángulo de Brazo (°)",
           data: angles,
           borderColor: "#6366f1",
           backgroundColor: "rgba(99, 102, 241, 0.12)",
@@ -1206,12 +1208,12 @@ function renderLeaderboard() {
         <span class="text-base font-black w-6 text-center">${medals[idx] || (idx + 1) + "º"}</span>
         <div>
           <div class="font-black text-slate-900 text-sm">${item.athlete}</div>
-          <div class="text-[10px] text-slate-400 font-semibold">${item.style} • ${item.distance} • Reacción: ${(item.reaction_time || 0.60).toFixed(2)}s • Fecha: ${item.date}</div>
+          <div class="text-[10px] text-slate-400 font-semibold">${item.style} • ${item.distance} • Reacción: ${(item.reaction_time ?? 0).toFixed(2)}s • Fecha: ${item.date}</div>
         </div>
       </div>
       <div class="text-right">
         <span class="font-mono text-sky-700 font-black text-sm">${item.time_sec.toFixed(2)} s</span>
-        <span class="block text-[10px] text-emerald-700 font-bold">${item.speed_ms.toFixed(2)} m/s (${(item.stroke_rate || 55.4).toFixed(1)} spm)</span>
+        <span class="block text-[10px] text-emerald-700 font-bold">${item.speed_ms.toFixed(2)} m/s (${Number(item.stroke_rate ?? 0).toFixed(1)} spm)</span>
       </div>
     </div>
   `).join("");
