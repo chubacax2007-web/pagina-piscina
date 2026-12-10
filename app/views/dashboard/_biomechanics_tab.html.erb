@@ -73,7 +73,7 @@
       </div>
       <div class="flex items-center justify-between">
         <span class="text-xs font-bold text-slate-600">Frec. Brazada:</span>
-        <span id="sw-live-spm" class="text-xs font-black text-indigo-700 bg-white px-3 py-1 rounded-full border">56.8 braz/min</span>
+        <span id="sw-live-spm" class="text-xs font-black text-indigo-700 bg-white px-3 py-1 rounded-full border">0.0 braz/min</span>
       </div>
       <div class="flex items-center justify-between">
         <span class="text-xs font-bold text-slate-600">Tiempo Activo:</span>
@@ -85,25 +85,25 @@
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div class="bg-slate-50 p-4 rounded-2xl border relative">
         <div class="flex justify-between items-center">
-          <span class="text-[10px] text-slate-500 font-extrabold uppercase">Ángulo Codo (Tracción)</span>
+          <span class="text-[10px] text-slate-500 font-extrabold uppercase">Ángulo de Brazo (0° - 360°)</span>
           <div class="relative tooltip-trigger cursor-pointer">
             <span class="w-4 h-4 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[10px] font-black">?</span>
             <div class="tooltip-box absolute right-0 top-6 w-64 bg-slate-900 text-white p-3 rounded-xl text-[11px] z-50 shadow-xl">
-              <strong>Cálculo Ángulo de Codo:</strong> Estimado con fusión 9-DoF (MPU-9250) desde la referencia de 0° (brazo extendido en línea recta).
+              <strong>Ciclo Completo del Brazo (0° - 360°):</strong> 0° Entrada, 90° Fondo bajo el agua, 180° Salida atrás y 270° Recobro en el aire.
             </div>
           </div>
         </div>
         <div class="text-2xl font-black text-indigo-600 mt-1" id="sw-elbow-avg">0°</div>
-        <div class="text-[11px] text-slate-500 mt-1 font-semibold" id="sw-elbow-disp">Mín: 0° | Máx: 0° (IQR: 0°)</div>
+        <div class="text-[11px] text-slate-500 mt-1 font-semibold" id="sw-elbow-disp">Zona: AGUA (0° - 180°)</div>
       </div>
 
       <div class="bg-slate-50 p-4 rounded-2xl border relative">
         <div class="flex justify-between items-center">
-          <span class="text-[10px] text-slate-500 font-extrabold uppercase">Ángulo de Rotación de Muñeca</span>
+          <span class="text-[10px] text-slate-500 font-extrabold uppercase">Pronación / Supinación de Muñeca</span>
           <div class="relative tooltip-trigger cursor-pointer">
             <span class="w-4 h-4 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[10px] font-black">?</span>
             <div class="tooltip-box absolute right-0 top-6 w-64 bg-slate-900 text-white p-3 rounded-xl text-[11px] z-50 shadow-xl">
-              <strong>Cálculo Ángulo de Rotación de Muñeca:</strong> Medido directamente por el smartwatch (MPU-9250) en la muñeca respecto al punto cero (0°) calibrado con la mano recta.
+              <strong>Pronación / Supinación (0° - 180°):</strong> 0° palma hacia abajo, 90° palma de costado y 180° palma hacia arriba.
             </div>
           </div>
         </div>
@@ -130,7 +130,7 @@
     <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-4">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
-          <i data-lucide="compass" class="w-4 h-4 text-sky-600"></i> Ciclo Completo de la Muñeca (0° a 360°) y Ángulo de Codo en Tiempo Real
+          <i data-lucide="compass" class="w-4 h-4 text-sky-600"></i> Ciclo Completo del Brazo (0° a 360°) y Pronación/Supinación en Tiempo Real
         </h3>
         <span class="text-[11px] text-slate-500">Sincronizado en vivo con el MPU-9250</span>
       </div>
@@ -190,11 +190,11 @@
 
         <!-- Indicadores numéricos en vivo -->
         <div class="flex flex-wrap justify-center gap-2 mt-2">
-          <span class="bg-sky-50 border border-sky-200 px-3 py-1 rounded-full text-xs font-black text-sky-800">
-            Ciclo / Rot. Muñeca: <span id="ref-angle-wrist">0°</span>
-          </span>
           <span class="bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full text-xs font-black text-indigo-800">
-            Ángulo Codo: <span id="ref-angle-pull">0°</span>
+            Ángulo de Brazo: <span id="ref-angle-pull">0°</span>
+          </span>
+          <span class="bg-sky-50 border border-sky-200 px-3 py-1 rounded-full text-xs font-black text-sky-800">
+            Pronación / Supinación: <span id="ref-angle-wrist">0°</span>
           </span>
           <span class="bg-slate-100 border border-slate-200 px-3 py-1 rounded-full text-xs font-bold text-slate-700">
             Entrada: <span id="ref-angle-entry">0°</span> | Empuje: <span id="ref-angle-push">0°</span>
