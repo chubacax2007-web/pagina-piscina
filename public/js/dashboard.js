@@ -100,7 +100,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   loadInitialData();
   setInterval(pollPoolSessionStatus, 1000);
-  setInterval(pollSmartwatchLive, 1000);
+  setInterval(pollSmartwatchLive, 300);
 });
 
 async function loadInitialData() {
