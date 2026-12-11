@@ -30,7 +30,21 @@ module Api
         "hand" => "Izquierda (Left)",
         "is_left" => true,
         "battery" => 100,
-        "uptime_sec" => 0
+        "uptime_sec" => 0,
+        "elbow_angle" => 0,
+        "elbow_min" => 0,
+        "elbow_max" => 0,
+        "shoulder_angle" => 0,
+        "shoulder_min" => 0,
+        "shoulder_max" => 0,
+        "phase_entry" => 0,
+        "phase_pull" => 0,
+        "phase_push" => 0,
+        "force_n" => 0,
+        "force_left" => 0,
+        "force_right" => 0,
+        "strokes" => 0,
+        "stroke_rate" => 0.0
       }
 
       def index
@@ -38,7 +52,7 @@ module Api
       end
 
       def create
-        # Registra presencia y batería del smartwatch incluso sin sesión activa
+        # Registra en RAM todos los ángulos, fuerza y batería incluso sin sesión activa
         record_smartwatch_ping!
 
         unless @@active_pool_session["active"]
@@ -105,79 +119,47 @@ module Api
           return
         end
 
-        # 3) Smartwatch sellado: interpolación lineal a 10 Hz (10 datos/segundo)
-        now = Time.current
-        prev = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
-        dt = prev ? (now - prev.created_at) : 0.0
-
-        if prev
-          effective_dt = dt.clamp(1.0, 15.0)
-          steps = (effective_dt * 10.0).round.clamp(10, 150)
-          rows = (1..steps).map do |i|
-            ratio = i.to_f / steps
-            sample_time = now - ((steps - i) * 0.1)
-            build_interpolated_row(prev, attrs, ratio, sample_time)
-          end
-          Telemetry.insert_all!(rows)
-          publish_mqtt_async(Telemetry.new(attrs))
-          inserted_count = rows.size
-        else
-          telemetry = Telemetry.new(attrs)
-          unless telemetry.save
-            return render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
-          end
-          publish_mqtt_async(telemetry)
-          inserted_count = 1
+        # 3) Smartwatch: guardado directo sin interpolación (respuesta inmediata)
+        telemetry = Telemetry.new(attrs)
+        unless telemetry.save
+          return render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
         end
+        publish_mqtt_async(telemetry)
 
         render json: {
           status: "ok",
-          inserted: inserted_count,
+          inserted: 1,
           active_session: true,
           pool_session_active: true
         }, status: :ok
       end
 
       def smartwatch_status
-        last = Telemetry.order(id: :desc).first
-        db_connected = last && (Time.now - last.created_at) <= 20
-        ping_connected = @@last_smartwatch_ping["last_seen"] && (Time.now - @@last_smartwatch_ping["last_seen"]) <= 20
-        connected = !!(db_connected || ping_connected)
-
-        if ping_connected && !db_connected
-          hand = @@last_smartwatch_ping["hand"]
-          is_left = @@last_smartwatch_ping["is_left"]
-          battery = @@last_smartwatch_ping["battery"]
-          uptime_sec = @@last_smartwatch_ping["uptime_sec"]
-          active_force = 0
-        else
-          hand = last&.hand || @@last_smartwatch_ping["hand"] || "Izquierda (Left)"
-          is_left = last.nil? || last.is_left.nil? ? @@last_smartwatch_ping["is_left"] : last.is_left
-          battery = last&.battery || @@last_smartwatch_ping["battery"] || 100
-          uptime_sec = last&.uptime_sec || @@last_smartwatch_ping["uptime_sec"] || 0
-          active_force = last&.force_n.to_f > 0 ? last.force_n : (is_left ? (last&.force_left || 0) : (last&.force_right || 0))
-        end
+        ping = @@last_smartwatch_ping
+        connected = !!(ping["last_seen"] && (Time.now - ping["last_seen"]) <= 20)
+        is_left = ping["is_left"].nil? ? true : ping["is_left"]
+        active_force = connected ? ping["force_n"].to_i : 0
 
         render json: {
           connected: connected,
-          hand: hand,
+          hand: ping["hand"] || "Izquierda (Left)",
           is_left: is_left,
-          battery: battery,
-          uptime_sec: uptime_sec,
-          elbow_angle: db_connected ? (last&.elbow_angle || 0) : 0,
-          elbow_min: db_connected ? (last&.elbow_min || 0) : 0,
-          elbow_max: db_connected ? (last&.elbow_max || 0) : 0,
-          shoulder_angle: db_connected ? (last&.shoulder_angle || 0) : 0,
-          shoulder_min: db_connected ? (last&.shoulder_min || 0) : 0,
-          shoulder_max: db_connected ? (last&.shoulder_max || 0) : 0,
-          phase_entry: db_connected ? (last&.phase_entry || 0) : 0,
-          phase_pull: db_connected ? (last&.phase_pull || 0) : 0,
-          phase_push: db_connected ? (last&.phase_push || 0) : 0,
+          battery: ping["battery"] || 100,
+          uptime_sec: ping["uptime_sec"] || 0,
+          elbow_angle: connected ? ping["elbow_angle"].to_i : 0,
+          elbow_min: connected ? ping["elbow_min"].to_i : 0,
+          elbow_max: connected ? ping["elbow_max"].to_i : 0,
+          shoulder_angle: connected ? ping["shoulder_angle"].to_i : 0,
+          shoulder_min: connected ? ping["shoulder_min"].to_i : 0,
+          shoulder_max: connected ? ping["shoulder_max"].to_i : 0,
+          phase_entry: connected ? ping["phase_entry"].to_i : 0,
+          phase_pull: connected ? ping["phase_pull"].to_i : 0,
+          phase_push: connected ? ping["phase_push"].to_i : 0,
           force_n: active_force,
           force_left: is_left ? active_force : 0,
           force_right: is_left ? 0 : active_force,
-          strokes: db_connected ? (last&.strokes || 0) : 0,
-          stroke_rate: db_connected ? (last&.stroke_rate || 55.4) : 0,
+          strokes: connected ? ping["strokes"].to_i : 0,
+          stroke_rate: connected ? ping["stroke_rate"].to_f.round(1) : 0.0,
           pad_side: @@last_pad_touch["pad_side"],
           pad_sensor: @@last_pad_touch["sensor_triggered"],
           pad_peak: @@last_pad_touch["peak_value"],
@@ -362,13 +344,17 @@ module Api
         end
 
         db = load_db
-        elapsed = [12.5, Time.now.to_f - @@active_pool_session["start_timestamp"].to_f].max.round(3)
+        start_ts = @@active_pool_session["start_timestamp"].to_f
+        elapsed = [12.5, Time.now.to_f - start_ts].max.round(3)
         dist_str = @@active_pool_session["distance"].to_s
         dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
         speed_ms = (dist_m.to_f / elapsed).round(2)
         split_50 = (dist_m <= 50 ? elapsed : (elapsed / (dist_m / 50.0))).round(2)
 
-        last = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
+        session_sw_scope = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%")
+                                    .where("created_at >= ?", Time.at(start_ts))
+        last = session_sw_scope.order(id: :desc).first ||
+               Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
         sw_active = last && (Time.now - last.created_at) <= 60
 
         elbow_avg = (sw_active && last.elbow_angle.to_i > 0) ? last.elbow_angle : 89
@@ -377,7 +363,7 @@ module Api
 
         shoulder_avg = (sw_active && last.shoulder_angle.to_i > 0) ? last.shoulder_angle : 56
         shoulder_min = (sw_active && last.shoulder_min.to_i > 0) ? last.shoulder_min : [0, shoulder_avg - 3].max
-        shoulder_max = (sw_active && last.shoulder_max.to_i > 0) ? last.shoulder_max : [120, shoulder_avg + 3].min
+        shoulder_max = (sw_active && last.shoulder_max.to_i > 0) ? last.shoulder_max : [180, shoulder_avg + 3].min
 
         is_left = last.nil? || last.is_left.nil? ? true : last.is_left
         active_force = (sw_active && last.force_n.to_i > 0) ? last.force_n.to_i : 0
@@ -390,7 +376,14 @@ module Api
           f_right = (sw_active && last.force_right.to_i > 0) ? last.force_right.to_i : active_force
         end
 
-        spm = (sw_active && last.stroke_rate.to_f > 0) ? last.stroke_rate.to_f : 55.6
+        avg_session_spm = session_sw_scope.where("stroke_rate > 0").average(:stroke_rate)
+        spm = if avg_session_spm
+                avg_session_spm.to_f
+              elsif sw_active
+                last.stroke_rate.to_f
+              else
+                0.0
+              end
 
         new_session = {
           "id" => format("SES-%03d", db["sessions"].length + 1),
@@ -409,7 +402,7 @@ module Api
             "avg" => elbow_avg, "min" => elbow_min, "max" => elbow_max,
             "iqr" => [1.5, ((elbow_max - elbow_min) * 0.5).round(1)].max,
             "phase_entry" => (sw_active && last.phase_entry.to_i > 0) ? last.phase_entry : 30,
-            "phase_pull" => elbow_avg,
+            "phase_pull" => (sw_active && last.phase_pull.to_i > 0) ? last.phase_pull : elbow_avg,
             "phase_push" => (sw_active && last.phase_push.to_i > 0) ? last.phase_push : 151
           },
           "shoulder_angle" => {
@@ -512,8 +505,17 @@ module Api
         unless sample[:is_left].nil?
           @@last_smartwatch_ping["is_left"] = ActiveModel::Type::Boolean.new.cast(sample[:is_left])
         end
-        @@last_smartwatch_ping["battery"] = sample[:battery].to_i unless sample[:battery].nil?
-        @@last_smartwatch_ping["uptime_sec"] = sample[:uptime_sec].to_i unless sample[:uptime_sec].nil?
+
+        %w[
+          battery uptime_sec elbow_angle elbow_min elbow_max
+          shoulder_angle shoulder_min shoulder_max
+          phase_entry phase_pull phase_push
+          force_n force_left force_right strokes
+        ].each do |key|
+          @@last_smartwatch_ping[key] = sample[key].to_i unless sample[key].nil?
+        end
+
+        @@last_smartwatch_ping["stroke_rate"] = sample[:stroke_rate].to_f unless sample[:stroke_rate].nil?
       end
 
       def register_pad_lap!(contact_sec)
@@ -531,7 +533,6 @@ module Api
           @@active_pool_session["last_lap_split"] = split
           @@active_pool_session["last_lap_timestamp"] = now_f
 
-          # Distancia de 1 vuelta (A -> B -> A): 50 m por defecto (piscina de 25 m), o la distancia elegida si es menor
           dist_str = @@active_pool_session["distance"].to_s
           dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
           lap_distance = dist_m < 50 ? dist_m.to_f : 50.0
@@ -547,40 +548,6 @@ module Api
             Rails.logger.warn("[MqttPublisher] #{e.message}")
           end
         end
-      end
-
-      def lerp_int(a, b, ratio)
-        a_val = a.to_f
-        b_val = b.to_f
-        (a_val + (b_val - a_val) * ratio).round
-      end
-
-      def lerp_float(a, b, ratio, decimals = 2)
-        a_val = a.to_f
-        b_val = b.to_f
-        (a_val + (b_val - a_val) * ratio).round(decimals)
-      end
-
-      def build_interpolated_row(prev, curr, ratio, timestamp)
-        row = curr.dup
-        %w[
-          elbow_angle elbow_min elbow_max
-          shoulder_angle shoulder_min shoulder_max
-          phase_entry phase_pull phase_push
-          force_n force_left force_right
-        ].each do |field|
-          next unless curr.key?(field)
-          row[field] = lerp_int(prev.public_send(field), curr[field], ratio)
-        end
-
-        if curr.key?("stroke_rate")
-          row["stroke_rate"] = lerp_float(prev.stroke_rate, curr["stroke_rate"], ratio, 1)
-        end
-        if curr.key?("battery_voltage")
-          row["battery_voltage"] = lerp_float(prev.battery_voltage, curr["battery_voltage"], ratio, 2)
-        end
-
-        row.merge("created_at" => timestamp, "updated_at" => timestamp)
       end
 
       def hash_password(plain)
