@@ -489,13 +489,11 @@ async function pollSmartwatchLive() {
     const padContactEl = document.getElementById("pad-live-contact");
     const padMetaEl = document.getElementById("pad-live-meta");
 
-    const isPadPacket = status.hand && status.hand.startsWith("PAD_");
-
-    // 1. Live FSR Turn Platform update
-    if (status.connected && isPadPacket) {
-      const liveForceN = Number(status.force_n || 0);
-      const liveWeightKg = liveForceN / 9.81;
-      const liveContactSec = Number(status.stroke_rate || status.uptime_sec || 0);
+    // 1. Plataforma de Viraje en Vivo (independiente del smartwatch)
+    if (status.pad_live) {
+      const liveForceN = Number(status.pad_live_force_n || 0);
+      const liveWeightKg = Number(status.pad_live_weight_kg || (liveForceN / 9.81));
+      const liveContactSec = Number(status.pad_live_contact_time || 0);
 
       if (padBadgeEl) {
         padBadgeEl.textContent = "🟢 CONTACTO ACTIVO EN VIVO";
@@ -504,17 +502,7 @@ async function pollSmartwatchLive() {
       if (padForceEl) padForceEl.textContent = `${liveForceN.toFixed(2)} N`;
       if (padWeightEl) padWeightEl.textContent = `${liveWeightKg.toFixed(2)} kg`;
       if (padContactEl) padContactEl.textContent = `${liveContactSec.toFixed(3)} s`;
-      if (padMetaEl) padMetaEl.textContent = `${status.hand}`;
-
-      if (bannerSwEl) {
-        bannerSwEl.textContent = `🟢 PAD FSR: ${liveForceN.toFixed(2)} N (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(3)} s)`;
-        bannerSwEl.className = "text-xs font-black text-emerald-300";
-      }
-      if (badgeLiveEl) {
-        badgeLiveEl.textContent = `● Plataforma FSR Activa (${liveWeightKg.toFixed(2)} kg | ${liveContactSec.toFixed(3)} s)`;
-        badgeLiveEl.className = "bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full text-xs font-bold animate-pulse";
-      }
-      return;
+      if (padMetaEl) padMetaEl.textContent = "PLATAFORMA 1 • EN VIVO";
     } else if ((status.pad_peak && status.pad_peak > 0) || (status.pad_contact_time && status.pad_contact_time > 0)) {
       const lastPeakN = Number(status.pad_peak || 0);
       const lastPeakKg = lastPeakN / 9.81;
@@ -527,7 +515,7 @@ async function pollSmartwatchLive() {
       if (padForceEl) padForceEl.textContent = `${lastPeakN.toFixed(2)} N`;
       if (padWeightEl) padWeightEl.textContent = `${lastPeakKg.toFixed(2)} kg`;
       if (padContactEl) padContactEl.textContent = `${lastContactSec.toFixed(3)} s`;
-      if (padMetaEl) padMetaEl.textContent = `${status.pad_side || "VUELTA_50M"} • ${status.pad_time || "--:--:--"}`;
+      if (padMetaEl) padMetaEl.textContent = `PLATAFORMA 1 • ${status.pad_time || "--:--:--"}`;
     }
 
     // 2. Live Smartwatch update (ESP32-C3 + MPU-9250)
@@ -538,7 +526,7 @@ async function pollSmartwatchLive() {
     }
     if (uptimeEl) uptimeEl.textContent = `${status.uptime_sec} s`;
 
-    if (status.connected && !isPadPacket && status.battery <= 20 && !batteryAlertShown) {
+    if (status.connected && status.battery <= 20 && !batteryAlertShown) {
       batteryAlertShown = true;
       showNotificationAlert(
         "ALERTA DE BATERÍA CRÍTICA",
