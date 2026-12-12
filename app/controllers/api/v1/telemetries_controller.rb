@@ -56,18 +56,18 @@ module Api
       end
 
       def create
-        # Registra en RAM el estado en vivo del smartwatch o de la plataforma (PAD_)
-        record_smartwatch_ping!
-
         unless @@active_pool_session["active"]
           render json: {
             status: "ignored",
-            message: "Sin entrenamiento activo (ping registrado)",
+            message: "Sin entrenamiento activo",
             active_session: false,
             pool_session_active: false
           }, status: :ok
           return
         end
+
+        # Solo registra en RAM el estado en vivo si hay entrenamiento activo
+        record_smartwatch_ping!
 
         # 1) Recepción por lotes (si algún dispositivo envía samples: [...])
         if params[:samples].is_a?(Array) && params[:samples].any?
@@ -139,11 +139,12 @@ module Api
       end
 
       def smartwatch_status
+        session_active = !!@@active_pool_session["active"]
         ping = @@last_smartwatch_ping
-        connected = !!(ping["last_seen"] && (Time.now - ping["last_seen"]) <= 20)
+        connected = !!(session_active && ping["last_seen"] && (Time.now - ping["last_seen"]) <= 20)
         is_left = ping["is_left"].nil? ? true : ping["is_left"]
         active_force = connected ? ping["force_n"].to_i : 0
-        pad_live = !!(@@last_pad_touch["live_seen"] && (Time.now - @@last_pad_touch["live_seen"]) <= 3.0)
+        pad_live = !!(session_active && @@last_pad_touch["live_seen"] && (Time.now - @@last_pad_touch["live_seen"]) <= 3.0)
 
         render json: {
           connected: connected,
