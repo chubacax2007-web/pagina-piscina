@@ -51,6 +51,8 @@ module Api
         "stroke_rate" => 0.0
       }
 
+      @@last_sw_saved = nil
+
       def index
         render json: Telemetry.order(id: :desc).limit(150)
       end
@@ -126,16 +128,44 @@ module Api
           return
         end
 
-        # 3) Smartwatch: guardado directo sin interpolación (respuesta inmediata)
-        telemetry = Telemetry.new(attrs)
-        unless telemetry.save
-          return render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
+        # 3) Smartwatch: interpolación en servidor a 10 Hz (10 datos/segundo exactos)
+        now = Time.current
+        rows = []
+
+        if @@last_sw_saved && (dt = now - @@last_sw_saved[:time]) >= 0.15 && dt <= 2.5
+          prev = @@last_sw_saved[:attrs]
+          steps = [[(dt / 0.1).round, 1].max, 25].min
+
+          (1..steps).each do |i|
+            ratio = i.to_f / steps
+            sample_time = @@last_sw_saved[:time] + (dt * ratio)
+            row = attrs.dup
+
+            %w[
+              elbow_angle shoulder_angle phase_entry phase_pull phase_push
+              force_n force_left force_right
+            ].each do |k|
+              next if attrs[k].nil? || prev[k].nil?
+              row[k] = (prev[k].to_f + (attrs[k].to_f - prev[k].to_f) * ratio).round
+            end
+
+            unless attrs["stroke_rate"].nil? || prev["stroke_rate"].nil?
+              row["stroke_rate"] = (prev["stroke_rate"].to_f + (attrs["stroke_rate"].to_f - prev["stroke_rate"].to_f) * ratio).round(1)
+            end
+
+            rows << row.merge("created_at" => sample_time, "updated_at" => sample_time)
+          end
+        else
+          rows << attrs.merge("created_at" => now, "updated_at" => now)
         end
-        publish_mqtt_async(telemetry)
+
+        Telemetry.insert_all!(rows)
+        @@last_sw_saved = { time: now, attrs: attrs }
+        publish_mqtt_async(Telemetry.new(attrs))
 
         render json: {
           status: "ok",
-          inserted: 1,
+          inserted: rows.size,
           active_session: true,
           pool_session_active: true
         }, status: :ok
@@ -332,6 +362,7 @@ module Api
         end
 
         now_f = Time.now.to_f
+        @@last_sw_saved = nil
         @@active_pool_session = {
           "active" => true,
           "athlete" => params[:athlete],
@@ -435,6 +466,7 @@ module Api
         db["sessions"] << new_session
         save_db(db)
         @@active_pool_session["active"] = false
+        @@last_sw_saved = nil
         render json: { status: "success", session: new_session }
       end
 
