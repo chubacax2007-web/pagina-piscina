@@ -69,10 +69,13 @@ module Api
         # Solo registra en RAM el estado en vivo si hay entrenamiento activo
         record_smartwatch_ping!
 
-        # 1) Recepción por lotes (si algún dispositivo envía samples: [...])
+        # 1) Recepción por lotes (20 Hz = 0.05 s para PAD_ | 10 Hz = 0.1 s para smartwatch)
         if params[:samples].is_a?(Array) && params[:samples].any?
           now = Time.current
           total = params[:samples].size
+          is_pad_batch = params[:samples].last[:hand].to_s.start_with?("PAD_")
+          step_sec = is_pad_batch ? 0.05 : 0.1
+
           rows = params[:samples].each_with_index.map do |sample, idx|
             permitted = sample.permit(
               :hand, :is_left, :battery, :battery_voltage, :charging_qi,
@@ -82,7 +85,7 @@ module Api
               :force_n, :force_left, :force_right,
               :strokes, :stroke_rate
             ).to_h
-            sample_time = now - ((total - 1 - idx) * 0.1)
+            sample_time = now - ((total - 1 - idx) * step_sec)
             permitted.merge("created_at" => sample_time, "updated_at" => sample_time)
           end
 
