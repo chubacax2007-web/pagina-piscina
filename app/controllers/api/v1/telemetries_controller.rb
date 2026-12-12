@@ -18,11 +18,15 @@ module Api
       }
 
       @@last_pad_touch = {
-        "pad_side" => "SIN TOQUES",
+        "pad_side" => "PLATAFORMA_1",
         "sensor_triggered" => 0,
         "peak_value" => 0.0,
         "contact_time" => 0.0,
-        "timestamp" => "--:--:--"
+        "timestamp" => "--:--:--",
+        "live_seen" => nil,
+        "live_force_n" => 0.0,
+        "live_weight_kg" => 0.0,
+        "live_contact_time" => 0.0
       }
 
       @@last_smartwatch_ping = {
@@ -52,7 +56,7 @@ module Api
       end
 
       def create
-        # Registra en RAM todos los ángulos, fuerza y batería incluso sin sesión activa
+        # Registra en RAM el estado en vivo del smartwatch o de la plataforma (PAD_)
         record_smartwatch_ping!
 
         unless @@active_pool_session["active"]
@@ -139,6 +143,7 @@ module Api
         connected = !!(ping["last_seen"] && (Time.now - ping["last_seen"]) <= 20)
         is_left = ping["is_left"].nil? ? true : ping["is_left"]
         active_force = connected ? ping["force_n"].to_i : 0
+        pad_live = !!(@@last_pad_touch["live_seen"] && (Time.now - @@last_pad_touch["live_seen"]) <= 3.0)
 
         render json: {
           connected: connected,
@@ -160,6 +165,10 @@ module Api
           force_right: is_left ? 0 : active_force,
           strokes: connected ? ping["strokes"].to_i : 0,
           stroke_rate: connected ? ping["stroke_rate"].to_f.round(1) : 0.0,
+          pad_live: pad_live,
+          pad_live_force_n: pad_live ? @@last_pad_touch["live_force_n"] : 0.0,
+          pad_live_weight_kg: pad_live ? @@last_pad_touch["live_weight_kg"] : 0.0,
+          pad_live_contact_time: pad_live ? @@last_pad_touch["live_contact_time"] : 0.0,
           pad_side: @@last_pad_touch["pad_side"],
           pad_sensor: @@last_pad_touch["sensor_triggered"],
           pad_peak: @@last_pad_touch["peak_value"],
@@ -458,7 +467,7 @@ module Api
           return
         end
 
-        pad_side = params[:pad_side] || "VUELTA_50M"
+        pad_side = params[:pad_side].presence || "PLATAFORMA_1"
         sensor_num = params[:sensor_triggered].to_i
         peak_val = params[:peak_value].to_f.round(2)
         contact_sec = params[:contact_time].to_f.round(3)
@@ -468,7 +477,11 @@ module Api
           "sensor_triggered" => sensor_num,
           "peak_value" => peak_val,
           "contact_time" => contact_sec,
-          "timestamp" => Time.now.strftime("%H:%M:%S")
+          "timestamp" => Time.now.strftime("%H:%M:%S"),
+          "live_seen" => nil,
+          "live_force_n" => 0.0,
+          "live_weight_kg" => 0.0,
+          "live_contact_time" => 0.0
         }
 
         register_pad_lap!(contact_sec)
@@ -498,7 +511,17 @@ module Api
                  end
 
         hand_val = sample[:hand].to_s
-        return if hand_val.start_with?("PAD_")
+        if hand_val.start_with?("PAD_")
+          force_n = sample[:force_n].to_f.round(2)
+          contact_sec = (sample[:stroke_rate].to_f > 0 ? sample[:stroke_rate].to_f : sample[:uptime_sec].to_f).round(3)
+          @@last_pad_touch["pad_side"] = "PLATAFORMA_1"
+          @@last_pad_touch["live_seen"] = Time.now
+          @@last_pad_touch["live_force_n"] = force_n
+          @@last_pad_touch["live_weight_kg"] = (force_n / 9.81).round(2)
+          @@last_pad_touch["live_contact_time"] = contact_sec
+          @@last_pad_touch["timestamp"] = Time.now.strftime("%H:%M:%S")
+          return
+        end
 
         @@last_smartwatch_ping["last_seen"] = Time.now
         @@last_smartwatch_ping["hand"] = hand_val unless hand_val.empty?
