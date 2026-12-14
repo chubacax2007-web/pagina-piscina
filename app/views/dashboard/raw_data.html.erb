@@ -113,7 +113,7 @@
               <% is_pad = record.try(:hand).to_s.upcase.start_with?("PAD_") %>
               <tr>
                 <td><%= record.try(:id) || "—" %></td>
-                <td><%= record.try(:created_at)&.in_time_zone("America/Lima")&.strftime("%d/%m/%y %H:%M:%S") || "—" %></td>
+                <td><%= record.try(:created_at)&.in_time_zone("America/Lima")&.strftime("%d/%m/%y, %H:%M:%S.%3N") || "—" %></td>
                 <td><span class="badge <%= is_pad ? 'badge-pad' : 'badge-watch' %>"><%= is_pad ? "PANEL FSR" : "SMARTWATCH" %></span></td>
                 <td><%= record.try(:hand) || "—" %></td>
                 <td><%= is_pad ? "—" : "#{record.try(:elbow_angle) || 0}°" %></td>
@@ -147,11 +147,13 @@
     if (!isoString) return "—";
     const dateObj = new Date(isoString);
     if (isNaN(dateObj.getTime())) return isoString;
-    return dateObj.toLocaleString("es-PE", {
+    const base = dateObj.toLocaleString("es-PE", {
       timeZone: "America/Lima",
       year: "2-digit", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
     });
+    const ms = String(dateObj.getMilliseconds()).padStart(3, "0");
+    return `${base}.${ms}`;
   }
 
   function extractRecords(responseData) {
@@ -266,9 +268,9 @@
   }
 
   function downloadCsvExport() {
-    const headers = ["id", "created_at", "hand", "elbow_angle", "wrist_angle", "force_n", "stroke_rate", "battery"];
+    const headers = ["id", "hora_peru_ms", "hand", "elbow_angle", "wrist_angle", "force_n", "stroke_rate", "battery"];
     const rows = currentRecords.map(record => [
-      record.id, record.created_at, `"${(record.hand || "").replace(/"/g, '""')}"`,
+      record.id, `"${formatPeruTimestamp(record.created_at)}"`, `"${(record.hand || "").replace(/"/g, '""')}"`,
       record.elbow_angle ?? "", record.shoulder_angle ?? "", record.force_n ?? "",
       record.stroke_rate ?? "", record.battery ?? ""
     ].join(","));
