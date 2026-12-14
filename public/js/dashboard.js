@@ -17,10 +17,11 @@ let pendingSessionPayload = null;
 let isPollingSmartwatch = false;
 let batteryAlertShown = false;
 
-let liveForceLeftBuffer = [0, 0, 0, 0, 0, 0];
-let liveForceRightBuffer = [0, 0, 0, 0, 0, 0];
-let liveArmBuffer = [0, 0, 0, 0, 0, 0];
-let liveWristBuffer = [0, 0, 0, 0, 0, 0];
+const LIVE_POINTS = 20; // ~6 segundos de historial en vivo (20 x 300ms)
+let liveForceLeftBuffer = Array(LIVE_POINTS).fill(0);
+let liveForceRightBuffer = Array(LIVE_POINTS).fill(0);
+let liveArmBuffer = Array(LIVE_POINTS).fill(0);
+let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 
 function updatePostureDiagrams(cycleDeg) {
   const upperArm = document.getElementById("svg-upper-arm");
@@ -864,9 +865,13 @@ function renderComparisonChart(sessions) {
 }
 
 function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = null, isLive = false) {
+  const liveLabels = Array.from({ length: LIVE_POINTS }, (_, i) =>
+    i === LIVE_POINTS - 1 ? "Ahora" : `-${((LIVE_POINTS - 1 - i) * 0.3).toFixed(1)}s`
+  );
+
   if (forceChartInstance) {
     forceChartInstance.data.labels = isLive
-      ? ["-5s", "-4s", "-3s", "-2s", "-1s", "Ahora"]
+      ? liveLabels
       : ["Brazada 1", "Brazada 2", "Brazada 3", "Brazada 4", "Brazada 5", "Brazada 6"];
     forceChartInstance.data.datasets[0].data = forceLeft;
     forceChartInstance.data.datasets[1].data = forceRight;
@@ -876,7 +881,7 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
     forceChartInstance = new Chart(forceContext, {
       type: "bar",
       data: {
-        labels: ["Brazada 1", "Brazada 2", "Brazada 3", "Brazada 4", "Brazada 5", "Brazada 6"],
+        labels: isLive ? liveLabels : ["Brazada 1", "Brazada 2", "Brazada 3", "Brazada 4", "Brazada 5", "Brazada 6"],
         datasets: [
           { label: "Brazo Izquierdo (N)", data: forceLeft, backgroundColor: "#0284c7", borderRadius: 4 },
           { label: "Brazo Derecho (N)", data: forceRight, backgroundColor: "#059669", borderRadius: 4 }
@@ -887,7 +892,7 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
   }
 
   const angleLabels = isLive
-    ? ["-5s", "-4s", "-3s", "-2s", "-1s", "Ahora"]
+    ? liveLabels
     : ["Fase 1 (Entrada)", "Fase 2 (Ciclo Brazo)", "Fase 3 (Empuje)"];
 
   const angleDatasets = isLive
@@ -898,15 +903,21 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
           borderColor: "#6366f1",
           backgroundColor: "rgba(99, 102, 241, 0.12)",
           fill: true,
-          tension: 0.35
+          tension: 0.15,
+          pointRadius: 2,
+          segment: {
+            borderColor: (ctx) =>
+              Math.abs(ctx.p1.parsed.y - ctx.p0.parsed.y) > 180 ? "transparent" : "#6366f1"
+          }
         },
         {
           label: "Pron./Sup. Muñeca (°)",
-          data: wristAngles || [0, 0, 0, 0, 0, 0],
+          data: wristAngles || Array(LIVE_POINTS).fill(0),
           borderColor: "#0284c7",
           backgroundColor: "rgba(2, 132, 199, 0.08)",
           fill: false,
-          tension: 0.35
+          tension: 0.15,
+          pointRadius: 2
         }
       ]
     : [
@@ -916,20 +927,34 @@ function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = nul
           borderColor: "#6366f1",
           backgroundColor: "rgba(99, 102, 241, 0.12)",
           fill: true,
-          tension: 0.3
+          tension: 0.25
         }
       ];
+
+  const angleScales = {
+    y: {
+      min: 0,
+      max: 360,
+      ticks: { stepSize: 90, callback: (v) => `${v}°` }
+    }
+  };
 
   if (angleChartInstance) {
     angleChartInstance.data.labels = angleLabels;
     angleChartInstance.data.datasets = angleDatasets;
+    angleChartInstance.options.scales = angleScales;
     angleChartInstance.update("none");
   } else {
     const angleContext = document.getElementById("chartSmartwatchAngle").getContext("2d");
     angleChartInstance = new Chart(angleContext, {
       type: "line",
       data: { labels: angleLabels, datasets: angleDatasets },
-      options: { responsive: true, maintainAspectRatio: false, animation: false }
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: angleScales
+      }
     });
   }
 }
