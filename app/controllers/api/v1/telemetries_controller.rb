@@ -149,11 +149,19 @@ module Api
             row = attrs.dup
 
             %w[
-              elbow_angle shoulder_angle phase_entry phase_pull phase_push
+              elbow_angle shoulder_angle phase_entry phase_push
               force_n force_left force_right
             ].each do |k|
               next if attrs[k].nil? || prev[k].nil?
               row[k] = (prev[k].to_f + (attrs[k].to_f - prev[k].to_f) * ratio).round
+            end
+
+            # Interpolación circular (camino más corto en 0°–360° al cruzar 359° -> 0°)
+            unless attrs["phase_pull"].nil? || prev["phase_pull"].nil?
+              p0 = prev["phase_pull"].to_f % 360.0
+              p1 = attrs["phase_pull"].to_f % 360.0
+              diff = ((p1 - p0 + 540.0) % 360.0) - 180.0
+              row["phase_pull"] = ((p0 + diff * ratio) % 360.0).round % 360
             end
 
             unless attrs["stroke_rate"].nil? || prev["stroke_rate"].nil?
