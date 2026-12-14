@@ -54,7 +54,14 @@ module Api
       @@last_sw_saved = nil
 
       def index
-        render json: Telemetry.order(id: :desc).limit(150)
+        records = Telemetry.order(id: :desc).limit(150).map do |t|
+          local_time = t.created_at.in_time_zone("America/Lima")
+          t.as_json.merge(
+            "time_ms" => local_time.strftime("%M:%S.%3N"),
+            "timestamp_ms" => local_time.strftime("%H:%M:%S.%3N")
+          )
+        end
+        render json: records
       end
 
       def create
