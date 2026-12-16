@@ -718,7 +718,7 @@ function applySessionFilters() {
     ? athleteSessions.reduce((acc, s) => acc + Number(s.stroke_rate ?? 0), 0) / athleteSessions.length
     : 0;
 
-  document.getElementById("stat-distance").textContent = (totalMeters / 1000).toFixed(2) + " km";
+  document.getElementById("stat-distance").textContent = `${totalMeters} m`;
   document.getElementById("stat-time").textContent = (totalSeconds / 60).toFixed(1) + " min";
   document.getElementById("stat-turn").textContent = avgTurn.toFixed(2) + " s";
   document.getElementById("stat-stroke-rate").textContent = avgStrokeRate.toFixed(1) + " spm";
