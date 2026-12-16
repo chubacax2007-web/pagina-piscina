@@ -519,6 +519,41 @@ async function pollSmartwatchLive() {
       if (padMetaEl) padMetaEl.textContent = `PLATAFORMA 1 • ${status.pad_time || "--:--:--"}`;
     }
 
+    // 1B. Plataforma 2 (Punto B - Parcial de vuelta) en Vivo
+    const pad2BadgeEl = document.getElementById("pad2-live-badge");
+    const pad2ForceEl = document.getElementById("pad2-live-force-n");
+    const pad2WeightEl = document.getElementById("pad2-live-weight-kg");
+    const pad2ContactEl = document.getElementById("pad2-live-contact");
+    const pad2MetaEl = document.getElementById("pad2-live-meta");
+
+    if (status.pad2_live) {
+      const liveForceN2 = Number(status.pad2_live_force_n || 0);
+      const liveWeightKg2 = Number(status.pad2_live_weight_kg || (liveForceN2 / 9.81));
+      const liveContactSec2 = Number(status.pad2_live_contact_time || 0);
+
+      if (pad2BadgeEl) {
+        pad2BadgeEl.textContent = "🟢 CONTACTO ACTIVO EN VIVO";
+        pad2BadgeEl.className = "bg-indigo-600 text-white px-3 py-0.5 rounded-full text-[11px] font-black animate-pulse";
+      }
+      if (pad2ForceEl) pad2ForceEl.textContent = `${liveForceN2.toFixed(2)} N`;
+      if (pad2WeightEl) pad2WeightEl.textContent = `${liveWeightKg2.toFixed(2)} kg`;
+      if (pad2ContactEl) pad2ContactEl.textContent = `${liveContactSec2.toFixed(3)} s`;
+      if (pad2MetaEl) pad2MetaEl.textContent = "PLATAFORMA 2 (B) • EN VIVO";
+    } else if ((status.pad2_peak && status.pad2_peak > 0) || (status.pad2_contact_time && status.pad2_contact_time > 0)) {
+      const lastPeakN2 = Number(status.pad2_peak || 0);
+      const lastPeakKg2 = lastPeakN2 / 9.81;
+      const lastContactSec2 = Number(status.pad2_contact_time || 0);
+
+      if (pad2BadgeEl) {
+        pad2BadgeEl.textContent = "● Último Parcial Registrado";
+        pad2BadgeEl.className = "bg-white border border-indigo-300 text-indigo-800 px-3 py-0.5 rounded-full text-[11px] font-bold";
+      }
+      if (pad2ForceEl) pad2ForceEl.textContent = `${lastPeakN2.toFixed(2)} N`;
+      if (pad2WeightEl) pad2WeightEl.textContent = `${lastPeakKg2.toFixed(2)} kg`;
+      if (pad2ContactEl) pad2ContactEl.textContent = `${lastContactSec2.toFixed(3)} s`;
+      if (pad2MetaEl) pad2MetaEl.textContent = `PLATAFORMA 2 (B) • ${status.pad2_time || "--:--:--"}`;
+    }
+
     // 2. Live Smartwatch update (ESP32-C3 + MPU-9250)
     if (handEl) handEl.textContent = status.hand;
     if (batteryEl) {
@@ -1086,6 +1121,19 @@ function updatePoolSessionUi() {
       speedDispEl.textContent = laps > 0
         ? `Vuelta #${laps} | Parcial: ${lastSplit.toFixed(3)} s`
         : "En curso: esperando 1ª vuelta (A→B→A)";
+    }
+
+    const pad2SplitEl = document.getElementById("pad2-ab-split");
+    const pad2AbMetaEl = document.getElementById("pad2-ab-meta");
+    const padBCount = Number(poolSessionState.pad_b_count || 0);
+    const lastAbSplit = Number(poolSessionState.last_ab_split || 0);
+    const liveAbSpeed = Number(poolSessionState.live_ab_speed_ms || 0);
+
+    if (pad2SplitEl) pad2SplitEl.textContent = `${lastAbSplit.toFixed(3)} s`;
+    if (pad2AbMetaEl) {
+      pad2AbMetaEl.textContent = padBCount > 0
+        ? `Parcial #${padBCount} | Vel A→B: ${liveAbSpeed.toFixed(2)} m/s`
+        : "En curso: esperando toque en Punto B";
     }
   } else {
     dotEl.className = "w-3.5 h-3.5 rounded-full bg-amber-400";
