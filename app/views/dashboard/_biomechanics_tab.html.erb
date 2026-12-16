@@ -19,7 +19,7 @@
       </div>
     </div>
 
-    <!-- Live Turn Platform Card -->
+    <!-- Live Turn Platform Card (Punto A) -->
     <div class="bg-emerald-50/70 p-4 rounded-2xl border-2 border-emerald-200 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
@@ -57,6 +57,40 @@
           </div>
           <div class="text-xl font-black text-emerald-600 mt-0.5" id="sw-speed-avg">0.00 m/s</div>
           <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="sw-speed-disp">Vuelta #0 | Parcial: 0.000 s</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Turn Platform 2 Card (Punto B - Parcial de Vuelta A -> B) -->
+    <div class="bg-indigo-50/70 p-4 rounded-2xl border-2 border-indigo-200 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <i data-lucide="flag" class="w-4 h-4 text-indigo-700"></i>
+          <span class="text-xs font-black uppercase text-indigo-900">Plataforma 2 — Punto B / Parcial de Vuelta (A → B)</span>
+        </div>
+        <span id="pad2-live-badge" class="bg-white border border-indigo-200 text-indigo-800 px-3 py-0.5 rounded-full text-[11px] font-bold">⚪ En espera de contacto</span>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div class="bg-white p-3 rounded-xl border border-indigo-100">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Fuerza de Impulso</div>
+          <div class="text-xl font-black text-indigo-700 mt-0.5" id="pad2-live-force-n">0.00 N</div>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-indigo-100">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Peso Equivalente</div>
+          <div class="text-xl font-black text-sky-700 mt-0.5" id="pad2-live-weight-kg">0.00 kg</div>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-indigo-100">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Tiempo de Contacto</div>
+          <div class="text-xl font-black text-amber-600 mt-0.5" id="pad2-live-contact">0.000 s</div>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-indigo-100">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Zona / Registro</div>
+          <div class="text-xs font-black text-slate-700 mt-1.5" id="pad2-live-meta">SIN TOQUES • --:--:--</div>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-indigo-100 relative col-span-2 md:col-span-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Parcial de Vuelta (A → B)</div>
+          <div class="text-xl font-black text-indigo-600 mt-0.5" id="pad2-ab-split">0.000 s</div>
+          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="pad2-ab-meta">Parcial #0 | Vel: 0.00 m/s</div>
         </div>
       </div>
     </div>
