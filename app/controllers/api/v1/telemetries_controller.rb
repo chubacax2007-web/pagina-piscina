@@ -13,12 +13,26 @@ module Api
         "active" => false, "athlete" => nil, "style" => nil,
         "distance" => nil, "coach" => nil, "routine_title" => nil,
         "start_timestamp" => nil, "last_lap_timestamp" => nil,
+        "last_pad_a_timestamp" => nil, "last_pad_b_timestamp" => nil,
         "laps" => 0, "last_lap_split" => 0.0, "live_speed_ms" => 0.0,
+        "pad_b_count" => 0, "last_ab_split" => 0.0, "live_ab_speed_ms" => 0.0,
         "reaction_time" => 0.0, "turn_time" => 0.0
       }
 
       @@last_pad_touch = {
         "pad_side" => "PLATAFORMA_1",
+        "sensor_triggered" => 0,
+        "peak_value" => 0.0,
+        "contact_time" => 0.0,
+        "timestamp" => "--:--:--",
+        "live_seen" => nil,
+        "live_force_n" => 0.0,
+        "live_weight_kg" => 0.0,
+        "live_contact_time" => 0.0
+      }
+
+      @@last_pad_2_touch = {
+        "pad_side" => "PLATAFORMA_2",
         "sensor_triggered" => 0,
         "peak_value" => 0.0,
         "contact_time" => 0.0,
@@ -112,14 +126,18 @@ module Api
         attrs = telemetry_params.to_h
         is_pad = attrs["hand"].to_s.start_with?("PAD_")
 
-        # 2) Plataforma de carga (PAD_): se guarda individualmente y registra vuelta en vivo
+        # 2) Plataforma de carga (PAD_): se guarda individualmente y registra vuelta/parcial en vivo
         if is_pad
           telemetry = Telemetry.new(attrs)
           if telemetry.save
             publish_mqtt_async(telemetry)
 
             contact_sec = telemetry.stroke_rate.to_f > 0 ? telemetry.stroke_rate.to_f : telemetry.uptime_sec.to_f
-            register_pad_lap!(contact_sec)
+            if attrs["hand"].to_s.include?("PLATAFORMA_2")
+              register_pad_b_split!(contact_sec)
+            else
+              register_pad_lap!(contact_sec)
+            end
 
             render json: {
               status: "ok",
@@ -127,7 +145,10 @@ module Api
               pool_session_active: true,
               laps: @@active_pool_session["laps"],
               last_lap_split: @@active_pool_session["last_lap_split"],
-              live_speed_ms: @@active_pool_session["live_speed_ms"]
+              live_speed_ms: @@active_pool_session["live_speed_ms"],
+              pad_b_count: @@active_pool_session["pad_b_count"],
+              last_ab_split: @@active_pool_session["last_ab_split"],
+              live_ab_speed_ms: @@active_pool_session["live_ab_speed_ms"]
             }, status: :ok
           else
             render json: { error: telemetry.errors.full_messages }, status: :unprocessable_entity
@@ -193,6 +214,7 @@ module Api
         is_left = ping["is_left"].nil? ? true : ping["is_left"]
         active_force = connected ? ping["force_n"].to_i : 0
         pad_live = !!(session_active && @@last_pad_touch["live_seen"] && (Time.now - @@last_pad_touch["live_seen"]) <= 3.0)
+        pad2_live = !!(session_active && @@last_pad_2_touch["live_seen"] && (Time.now - @@last_pad_2_touch["live_seen"]) <= 3.0)
 
         render json: {
           connected: connected,
@@ -222,7 +244,16 @@ module Api
           pad_sensor: @@last_pad_touch["sensor_triggered"],
           pad_peak: @@last_pad_touch["peak_value"],
           pad_contact_time: @@last_pad_touch["contact_time"],
-          pad_time: @@last_pad_touch["timestamp"]
+          pad_time: @@last_pad_touch["timestamp"],
+          pad2_live: pad2_live,
+          pad2_live_force_n: pad2_live ? @@last_pad_2_touch["live_force_n"] : 0.0,
+          pad2_live_weight_kg: pad2_live ? @@last_pad_2_touch["live_weight_kg"] : 0.0,
+          pad2_live_contact_time: pad2_live ? @@last_pad_2_touch["live_contact_time"] : 0.0,
+          pad2_side: @@last_pad_2_touch["pad_side"],
+          pad2_sensor: @@last_pad_2_touch["sensor_triggered"],
+          pad2_peak: @@last_pad_2_touch["peak_value"],
+          pad2_contact_time: @@last_pad_2_touch["contact_time"],
+          pad2_time: @@last_pad_2_touch["timestamp"]
         }
       end
 
@@ -387,9 +418,14 @@ module Api
           "routine_title" => params[:routine_title] || "Sesión en Piscina",
           "start_timestamp" => now_f,
           "last_lap_timestamp" => now_f,
+          "last_pad_a_timestamp" => now_f,
+          "last_pad_b_timestamp" => nil,
           "laps" => 0,
           "last_lap_split" => 0.0,
           "live_speed_ms" => 0.0,
+          "pad_b_count" => 0,
+          "last_ab_split" => 0.0,
+          "live_ab_speed_ms" => 0.0,
           "reaction_time" => 0.0,
           "turn_time" => 0.0
         }
@@ -523,7 +559,7 @@ module Api
         peak_val = params[:peak_value].to_f.round(2)
         contact_sec = params[:contact_time].to_f.round(3)
 
-        @@last_pad_touch = {
+        touch_data = {
           "pad_side" => pad_side,
           "sensor_triggered" => sensor_num,
           "peak_value" => peak_val,
@@ -535,7 +571,13 @@ module Api
           "live_contact_time" => 0.0
         }
 
-        register_pad_lap!(contact_sec)
+        if pad_side == "PLATAFORMA_2"
+          @@last_pad_2_touch = touch_data
+          register_pad_b_split!(contact_sec)
+        else
+          @@last_pad_touch = touch_data
+          register_pad_lap!(contact_sec)
+        end
 
         render json: {
           status: "ok",
@@ -546,6 +588,9 @@ module Api
           laps: @@active_pool_session["laps"],
           last_lap_split: @@active_pool_session["last_lap_split"],
           live_speed_ms: @@active_pool_session["live_speed_ms"],
+          pad_b_count: @@active_pool_session["pad_b_count"],
+          last_ab_split: @@active_pool_session["last_ab_split"],
+          live_ab_speed_ms: @@active_pool_session["live_ab_speed_ms"],
           active_session: true
         }
       end
@@ -565,12 +610,15 @@ module Api
         if hand_val.start_with?("PAD_")
           force_n = sample[:force_n].to_f.round(2)
           contact_sec = (sample[:stroke_rate].to_f > 0 ? sample[:stroke_rate].to_f : sample[:uptime_sec].to_f).round(3)
-          @@last_pad_touch["pad_side"] = "PLATAFORMA_1"
-          @@last_pad_touch["live_seen"] = Time.now
-          @@last_pad_touch["live_force_n"] = force_n
-          @@last_pad_touch["live_weight_kg"] = (force_n / 9.81).round(2)
-          @@last_pad_touch["live_contact_time"] = contact_sec
-          @@last_pad_touch["timestamp"] = Time.now.strftime("%H:%M:%S")
+          is_pad_2 = hand_val.include?("PLATAFORMA_2")
+          target_pad = is_pad_2 ? @@last_pad_2_touch : @@last_pad_touch
+
+          target_pad["pad_side"] = is_pad_2 ? "PLATAFORMA_2" : "PLATAFORMA_1"
+          target_pad["live_seen"] = Time.now
+          target_pad["live_force_n"] = force_n
+          target_pad["live_weight_kg"] = (force_n / 9.81).round(2)
+          target_pad["live_contact_time"] = contact_sec
+          target_pad["timestamp"] = Time.now.strftime("%H:%M:%S")
           return
         end
 
@@ -606,11 +654,37 @@ module Api
           @@active_pool_session["laps"] = @@active_pool_session["laps"].to_i + 1
           @@active_pool_session["last_lap_split"] = split
           @@active_pool_session["last_lap_timestamp"] = now_f
+          @@active_pool_session["last_pad_a_timestamp"] = now_f
 
           dist_str = @@active_pool_session["distance"].to_s
           dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
           lap_distance = dist_m < 50 ? dist_m.to_f : 50.0
           @@active_pool_session["live_speed_ms"] = (lap_distance / split).round(2)
+        end
+      end
+
+      def register_pad_b_split!(contact_sec)
+        return unless @@active_pool_session["active"] && @@active_pool_session["start_timestamp"]
+
+        now_f = Time.now.to_f
+        @@active_pool_session["turn_time"] = contact_sec.to_f.round(3) if contact_sec.to_f > 0
+
+        # Anti-rebote de 3 s en Plataforma 2
+        last_b = @@active_pool_session["last_pad_b_timestamp"]
+        return if last_b && (now_f - last_b.to_f) < 3.0
+
+        ref_a = (@@active_pool_session["last_pad_a_timestamp"] || @@active_pool_session["start_timestamp"]).to_f
+        ab_split = (now_f - ref_a).round(3)
+
+        if ab_split >= 1.0
+          @@active_pool_session["pad_b_count"] = @@active_pool_session["pad_b_count"].to_i + 1
+          @@active_pool_session["last_ab_split"] = ab_split
+          @@active_pool_session["last_pad_b_timestamp"] = now_f
+
+          dist_str = @@active_pool_session["distance"].to_s
+          dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
+          leg_distance = dist_m <= 25 ? dist_m.to_f : 25.0
+          @@active_pool_session["live_ab_speed_ms"] = (leg_distance / ab_split).round(2)
         end
       end
 
