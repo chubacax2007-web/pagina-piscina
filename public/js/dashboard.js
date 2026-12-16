@@ -789,7 +789,6 @@ function inspectSessionDetail(sessionId) {
       <div>• <strong>Prueba:</strong> ${current.style} (${current.distance}) — <strong>${currentSpm.toFixed(1)} spm</strong></div>
       <div>• <strong>Velocidad:</strong> ${current.speed_ms.toFixed(2)} m/s (<span class="${diffSpeed >= 0 ? "text-emerald-600" : "text-rose-600"} font-bold">${diffSpeed >= 0 ? "+" : ""}${diffSpeed} m/s</span>)</div>
       <div>• <strong>T. Vuelta:</strong> ${(current.turn_time ?? 0).toFixed(2)}s (${diffTurn}s)</div>
-      <div>• <strong>Brazo / Pron.-Sup.:</strong> ${armAngle}° / ${current.shoulder_angle.avg}° | Izq ${current.force_left.avg > 0 ? current.force_left.avg + "N" : "--"} - Der ${current.force_right.avg > 0 ? current.force_right.avg + "N" : "--"}</div>
     `;
   } else {
     summaryBody.innerHTML = `
