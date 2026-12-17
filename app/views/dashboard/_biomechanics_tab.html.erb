@@ -46,16 +46,16 @@
         </div>
         <div class="bg-white p-3 rounded-xl border border-emerald-100 relative col-span-2 md:col-span-1">
           <div class="flex justify-between items-center">
-            <span class="text-[10px] text-slate-400 font-bold uppercase">Velocidad y Parcial de Vuelta</span>
+            <span class="text-[10px] text-slate-400 font-bold uppercase">Velocidad de Salida</span>
             <div class="relative tooltip-trigger cursor-pointer">
               <span class="w-4 h-4 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[10px] font-black">?</span>
               <div class="tooltip-box absolute right-0 top-6 w-64 bg-slate-900 text-white p-3 rounded-xl text-[11px] z-50 shadow-xl">
-                <strong>Cronometría y Plataforma (Punto A):</strong> Velocidad parcial en vivo (m/s) y tiempo de cada vuelta completa (A→B→A) al tocar la plataforma.
+                <strong>Velocidad de Salida (m/s):</strong> Velocidad con la que el nadador sale impulsado de la plataforma tras el impacto y contacto.
               </div>
             </div>
           </div>
           <div class="text-xl font-black text-emerald-600 mt-0.5" id="sw-speed-avg">0.00 m/s</div>
-          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="sw-speed-disp">Vuelta #0 | Parcial: 0.000 s</div>
+          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="sw-speed-disp">Esperando impacto...</div>
         </div>
       </div>
     </div>
@@ -87,9 +87,10 @@
           <div class="text-xs font-black text-slate-700 mt-1.5" id="pad2-live-meta">SIN TOQUES • --:--:--</div>
         </div>
         <div class="bg-white p-3 rounded-xl border border-indigo-100 relative col-span-2 md:col-span-1">
-          <div class="text-[10px] text-slate-400 font-bold uppercase">Parcial de Vuelta (A → B)</div>
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Parcial (A → B) y Salida</div>
           <div class="text-xl font-black text-indigo-600 mt-0.5" id="pad2-ab-split">0.000 s</div>
-          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="pad2-ab-meta">Parcial #0 | Vel: 0.00 m/s</div>
+          <div class="text-[10px] text-slate-500 mt-0.5 font-semibold" id="pad2-ab-meta">Parcial #0</div>
+          <div class="text-xs font-black text-emerald-600 mt-1" id="pad2-exit-speed">Salida: 0.00 m/s</div>
         </div>
       </div>
     </div>
@@ -127,7 +128,6 @@
           </div>
         </div>
         <div class="text-2xl font-black text-indigo-600 mt-1" id="sw-elbow-avg">0°</div>
-        <div class="text-[11px] text-slate-500 mt-1 font-semibold" id="sw-elbow-disp">Zona: AGUA (0° - 180°)</div>
       </div>
 
       <div class="bg-slate-50 p-4 rounded-2xl border relative">
@@ -141,7 +141,6 @@
           </div>
         </div>
         <div class="text-2xl font-black text-sky-600 mt-1" id="sw-wrist-avg">0°</div>
-        <div class="text-[11px] text-slate-500 mt-1 font-semibold" id="sw-wrist-disp">Mín: 0° | Máx: 0° (IQR: 0°)</div>
       </div>
 
       <div class="bg-slate-50 p-4 rounded-2xl border relative">
@@ -155,7 +154,6 @@
           </div>
         </div>
         <div class="text-2xl font-black text-amber-600 mt-1" id="sw-force-avg">0 N / 0 N</div>
-        <div class="text-[11px] text-slate-500 mt-1 font-semibold" id="sw-force-disp">Rango limpio: 0 - 0 N</div>
       </div>
     </div>
 
