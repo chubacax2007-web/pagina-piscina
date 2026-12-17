@@ -799,9 +799,6 @@ function inspectSessionDetail(sessionId) {
     `;
   }
 
-  document.getElementById("smartwatch-session-subtitle").textContent =
-    `Sesión seleccionada: ${current.id} (${current.date}) — ${current.style} (${current.distance}) | Frecuencia: ${currentSpm.toFixed(1)} spm`;
-
   document.getElementById("sw-live-spm").textContent = `${currentSpm.toFixed(1)} braz/min`;
   document.getElementById("sw-elbow-avg").textContent = `${armAngle}°`;
   document.getElementById("sw-elbow-disp").textContent = `Mín: ${current.elbow_angle.min}° | Máx: ${current.elbow_angle.max}° (Ciclo 0° - 360°)`;
