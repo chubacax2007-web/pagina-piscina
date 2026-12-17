@@ -30,6 +30,49 @@ function calcTakeoffSpeed(forceN, contactSec) {
   return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
 }
 
+let strokeHistory = []; // Tiempos por brazada en segundos: [1.15, 1.10, ...]
+let prevArmCycle360 = null;
+let lastStrokeRecordedMs = 0;
+let lastRecordedSpm = null;
+
+function renderStrokeHistory(currentSpm = 0) {
+  const spmEl = document.getElementById("sw-freq-spm");
+  const avgEl = document.getElementById("sw-stroke-avg-sec");
+  const countEl = document.getElementById("sw-stroke-count");
+  const listEl = document.getElementById("sw-stroke-history-list");
+
+  const avgSec = strokeHistory.length > 0
+    ? strokeHistory.reduce((acc, s) => acc + s, 0) / strokeHistory.length
+    : (currentSpm > 0 ? 60 / currentSpm : 0);
+
+  const displaySpm = currentSpm > 0
+    ? Number(currentSpm)
+    : (avgSec > 0 ? 60 / avgSec : 0);
+
+  if (spmEl) spmEl.textContent = `${displaySpm.toFixed(1)} braz/min`;
+  if (avgEl) avgEl.textContent = `${avgSec.toFixed(2)} s`;
+  if (countEl) countEl.textContent = `${strokeHistory.length}`;
+
+  if (listEl) {
+    if (strokeHistory.length === 0) {
+      listEl.innerHTML = '<div class="text-slate-400 italic">Sin brazadas registradas aún...</div>';
+    } else {
+      listEl.innerHTML = strokeHistory
+        .map((sec, idx) => `<div class="py-0.5 border-b border-slate-100 last:border-0">- ${idx + 1}: <span class="font-black text-slate-900">${sec.toFixed(2)} s</span></div>`)
+        .join("");
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+  }
+}
+
+function resetStrokeHistory() {
+  strokeHistory = [];
+  prevArmCycle360 = null;
+  lastStrokeRecordedMs = 0;
+  lastRecordedSpm = null;
+  renderStrokeHistory(0);
+}
+
 function updatePostureDiagrams(cycleDeg) {
   const upperArm = document.getElementById("svg-upper-arm");
   const forearm = document.getElementById("svg-forearm");
@@ -608,6 +651,34 @@ async function pollSmartwatchLive() {
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
 
+      // Registro en vivo del histórico de brazadas (en segundos)
+      if (Array.isArray(status.stroke_history) && status.stroke_history.length > 0) {
+        strokeHistory = status.stroke_history.map(v => Number(v)).filter(v => v > 0);
+      } else if (lastRecordedSpm === null) {
+        lastRecordedSpm = liveSpm;
+      } else {
+        const nowMs = Date.now();
+        const crossed180 = prevArmCycle360 !== null && prevArmCycle360 <= 180 && armCycle360 > 180;
+        const spmChanged = liveSpm > 0 && Math.abs(liveSpm - lastRecordedSpm) >= 0.05;
+
+        if ((crossed180 || spmChanged) && (nowMs - lastStrokeRecordedMs >= 500)) {
+          let strokeSec = 0;
+          if (liveSpm > 0) {
+            strokeSec = 60 / liveSpm;
+          } else if (lastStrokeRecordedMs > 0) {
+            strokeSec = (nowMs - lastStrokeRecordedMs) / 1000;
+          }
+
+          if (strokeSec >= 0.35 && strokeSec <= 6.0) {
+            strokeHistory.push(Number(strokeSec.toFixed(2)));
+            lastStrokeRecordedMs = nowMs;
+            lastRecordedSpm = liveSpm;
+          }
+        }
+      }
+      prevArmCycle360 = armCycle360;
+      renderStrokeHistory(liveSpm);
+
       // Pronación / Supinación de muñeca (-180° a +180°)
       document.getElementById("sw-wrist-avg").textContent = `${status.shoulder_angle}°`;
 
@@ -812,6 +883,9 @@ function inspectSessionDetail(sessionId) {
   }
 
   document.getElementById("sw-live-spm").textContent = `${currentSpm.toFixed(1)} braz/min`;
+  if (strokeHistory.length === 0) {
+    renderStrokeHistory(currentSpm);
+  }
   document.getElementById("sw-elbow-avg").textContent = `${armAngle}°`;
   document.getElementById("sw-wrist-avg").textContent = `${current.shoulder_angle.avg}°`;
 
@@ -846,6 +920,9 @@ function clearBiomechanicsView() {
   document.getElementById("sw-elbow-avg").textContent = "0°";
   document.getElementById("sw-wrist-avg").textContent = "0°";
   document.getElementById("sw-force-avg").textContent = "0 N / 0 N";
+  if (strokeHistory.length === 0) {
+    renderStrokeHistory(0);
+  }
   updatePostureDiagrams(0);
   renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0], null, false);
 }
@@ -1041,6 +1118,7 @@ async function confirmAndStartPoolSession() {
   closeConfirmModal();
 
   if (data.status === "success") {
+    resetStrokeHistory();
     await pollPoolSessionStatus();
   } else {
     alert(data.message || "No se pudo iniciar la sesión.");
