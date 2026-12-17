@@ -23,6 +23,13 @@ let liveForceRightBuffer = Array(LIVE_POINTS).fill(0);
 let liveArmBuffer = Array(LIVE_POINTS).fill(0);
 let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 
+const SWIMMER_MASS_KG = 70; // Masa de referencia del nadador (kg)
+
+function calcTakeoffSpeed(forceN, contactSec) {
+  if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
+  return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
+}
+
 function updatePostureDiagrams(cycleDeg) {
   const upperArm = document.getElementById("svg-upper-arm");
   const forearm = document.getElementById("svg-forearm");
@@ -486,12 +493,15 @@ async function pollSmartwatchLive() {
     const padWeightEl = document.getElementById("pad-live-weight-kg");
     const padContactEl = document.getElementById("pad-live-contact");
     const padMetaEl = document.getElementById("pad-live-meta");
+    const speedAvgEl = document.getElementById("sw-speed-avg");
+    const speedDispEl = document.getElementById("sw-speed-disp");
 
     // 1. Plataforma de Viraje en Vivo (independiente del smartwatch)
     if (status.pad_live) {
       const liveForceN = Number(status.pad_live_force_n || 0);
       const liveWeightKg = Number(status.pad_live_weight_kg || (liveForceN / 9.81));
       const liveContactSec = Number(status.pad_live_contact_time || 0);
+      const liveExitSpeed = calcTakeoffSpeed(liveForceN, liveContactSec);
 
       if (padBadgeEl) {
         padBadgeEl.textContent = "🟢 CONTACTO ACTIVO EN VIVO";
@@ -501,10 +511,13 @@ async function pollSmartwatchLive() {
       if (padWeightEl) padWeightEl.textContent = `${liveWeightKg.toFixed(2)} kg`;
       if (padContactEl) padContactEl.textContent = `${liveContactSec.toFixed(3)} s`;
       if (padMetaEl) padMetaEl.textContent = "PLATAFORMA 1 • EN VIVO";
+      if (speedAvgEl) speedAvgEl.textContent = `${liveExitSpeed.toFixed(2)} m/s`;
+      if (speedDispEl) speedDispEl.textContent = "Calculando impulso en vivo...";
     } else if ((status.pad_peak && status.pad_peak > 0) || (status.pad_contact_time && status.pad_contact_time > 0)) {
       const lastPeakN = Number(status.pad_peak || 0);
       const lastPeakKg = lastPeakN / 9.81;
       const lastContactSec = Number(status.pad_contact_time || 0);
+      const exitSpeed = calcTakeoffSpeed(lastPeakN, lastContactSec);
 
       if (padBadgeEl) {
         padBadgeEl.textContent = "● Último Viraje Registrado";
@@ -514,6 +527,8 @@ async function pollSmartwatchLive() {
       if (padWeightEl) padWeightEl.textContent = `${lastPeakKg.toFixed(2)} kg`;
       if (padContactEl) padContactEl.textContent = `${lastContactSec.toFixed(3)} s`;
       if (padMetaEl) padMetaEl.textContent = `PLATAFORMA 1 • ${status.pad_time || "--:--:--"}`;
+      if (speedAvgEl) speedAvgEl.textContent = `${exitSpeed.toFixed(2)} m/s`;
+      if (speedDispEl) speedDispEl.textContent = `Último despegue (${lastContactSec.toFixed(3)} s)`;
     }
 
     // 1B. Plataforma 2 (Punto B - Parcial de vuelta) en Vivo
@@ -522,11 +537,13 @@ async function pollSmartwatchLive() {
     const pad2WeightEl = document.getElementById("pad2-live-weight-kg");
     const pad2ContactEl = document.getElementById("pad2-live-contact");
     const pad2MetaEl = document.getElementById("pad2-live-meta");
+    const pad2ExitEl = document.getElementById("pad2-exit-speed");
 
     if (status.pad2_live) {
       const liveForceN2 = Number(status.pad2_live_force_n || 0);
       const liveWeightKg2 = Number(status.pad2_live_weight_kg || (liveForceN2 / 9.81));
       const liveContactSec2 = Number(status.pad2_live_contact_time || 0);
+      const liveExitSpeed2 = calcTakeoffSpeed(liveForceN2, liveContactSec2);
 
       if (pad2BadgeEl) {
         pad2BadgeEl.textContent = "🟢 CONTACTO ACTIVO EN VIVO";
@@ -536,10 +553,12 @@ async function pollSmartwatchLive() {
       if (pad2WeightEl) pad2WeightEl.textContent = `${liveWeightKg2.toFixed(2)} kg`;
       if (pad2ContactEl) pad2ContactEl.textContent = `${liveContactSec2.toFixed(3)} s`;
       if (pad2MetaEl) pad2MetaEl.textContent = "PLATAFORMA 2 (B) • EN VIVO";
+      if (pad2ExitEl) pad2ExitEl.textContent = `Salida: ${liveExitSpeed2.toFixed(2)} m/s`;
     } else if ((status.pad2_peak && status.pad2_peak > 0) || (status.pad2_contact_time && status.pad2_contact_time > 0)) {
       const lastPeakN2 = Number(status.pad2_peak || 0);
       const lastPeakKg2 = lastPeakN2 / 9.81;
       const lastContactSec2 = Number(status.pad2_contact_time || 0);
+      const exitSpeed2 = calcTakeoffSpeed(lastPeakN2, lastContactSec2);
 
       if (pad2BadgeEl) {
         pad2BadgeEl.textContent = "● Último Parcial Registrado";
@@ -549,6 +568,7 @@ async function pollSmartwatchLive() {
       if (pad2WeightEl) pad2WeightEl.textContent = `${lastPeakKg2.toFixed(2)} kg`;
       if (pad2ContactEl) pad2ContactEl.textContent = `${lastContactSec2.toFixed(3)} s`;
       if (pad2MetaEl) pad2MetaEl.textContent = `PLATAFORMA 2 (B) • ${status.pad2_time || "--:--:--"}`;
+      if (pad2ExitEl) pad2ExitEl.textContent = `Salida: ${exitSpeed2.toFixed(2)} m/s`;
     }
 
     // 2. Live Smartwatch update (ESP32-C3 + MPU-9250)
@@ -587,14 +607,9 @@ async function pollSmartwatchLive() {
       const armCycle360 = ((Number(status.phase_pull ?? 0) % 360) + 360) % 360;
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
-      document.getElementById("sw-elbow-disp").textContent = `Zona: ${armZone} | Rango: 0° - 360°`;
 
       // Pronación / Supinación de muñeca (-180° a +180°)
-      const wristMin = status.shoulder_min || 0;
-      const wristMax = status.shoulder_max || 0;
-      const wristIqr = ((wristMax - wristMin) * 0.5).toFixed(1);
       document.getElementById("sw-wrist-avg").textContent = `${status.shoulder_angle}°`;
-      document.getElementById("sw-wrist-disp").textContent = `Mín: ${wristMin}° | Máx: ${wristMax}° (IQR: ${wristIqr}°)`;
 
       const isLeftHand = status.is_left !== undefined
         ? Boolean(status.is_left)
@@ -607,9 +622,6 @@ async function pollSmartwatchLive() {
       document.getElementById("sw-force-avg").textContent = isLeftHand
         ? `${forceLeft} N / --`
         : `-- / ${forceRight} N`;
-      document.getElementById("sw-force-disp").textContent = isLeftHand
-        ? `Mano Izquierda activa: ${forceLeft} N (Derecha sin sensor)`
-        : `Mano Derecha activa: ${forceRight} N (Izquierda sin sensor)`;
 
       const phaseEntry = status.phase_entry || 0;
       const phasePush = status.phase_push || 0;
@@ -801,26 +813,17 @@ function inspectSessionDetail(sessionId) {
 
   document.getElementById("sw-live-spm").textContent = `${currentSpm.toFixed(1)} braz/min`;
   document.getElementById("sw-elbow-avg").textContent = `${armAngle}°`;
-  document.getElementById("sw-elbow-disp").textContent = `Mín: ${current.elbow_angle.min}° | Máx: ${current.elbow_angle.max}° (Ciclo 0° - 360°)`;
-
   document.getElementById("sw-wrist-avg").textContent = `${current.shoulder_angle.avg}°`;
-  document.getElementById("sw-wrist-disp").textContent = `Mín: ${current.shoulder_angle.min}° | Máx: ${current.shoulder_angle.max}° (IQR: ${current.shoulder_angle.iqr}°)`;
 
   const leftAvg = current.force_left.avg || 0;
   const rightAvg = current.force_right.avg || 0;
   if (leftAvg > 0 && rightAvg === 0) {
     document.getElementById("sw-force-avg").textContent = `${leftAvg} N / --`;
-    document.getElementById("sw-force-disp").textContent = `Mano Izquierda: ${current.force_left.min}-${current.force_left.max} N (Derecha sin sensor)`;
   } else if (rightAvg > 0 && leftAvg === 0) {
     document.getElementById("sw-force-avg").textContent = `-- / ${rightAvg} N`;
-    document.getElementById("sw-force-disp").textContent = `Mano Derecha: ${current.force_right.min}-${current.force_right.max} N (Izquierda sin sensor)`;
   } else {
     document.getElementById("sw-force-avg").textContent = `${leftAvg} N / ${rightAvg} N`;
-    document.getElementById("sw-force-disp").textContent = `Rango s/atípicos: ${current.force_left.min}-${current.force_right.max} N`;
   }
-
-  document.getElementById("sw-speed-avg").textContent = `${current.speed_ms.toFixed(2)} m/s`;
-  document.getElementById("sw-speed-disp").textContent = `Vuelta: ${(current.turn_time ?? 0).toFixed(2)}s`;
 
   document.getElementById("ref-angle-entry").textContent = `${current.elbow_angle.phase_entry}°`;
   document.getElementById("ref-angle-pull").textContent = `${armAngle}°`;
@@ -843,7 +846,6 @@ function clearBiomechanicsView() {
   document.getElementById("sw-elbow-avg").textContent = "0°";
   document.getElementById("sw-wrist-avg").textContent = "0°";
   document.getElementById("sw-force-avg").textContent = "0 N / 0 N";
-  document.getElementById("sw-speed-avg").textContent = "0.00 m/s";
   updatePostureDiagrams(0);
   renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0], null, false);
 }
@@ -1099,19 +1101,6 @@ function updatePoolSessionUi() {
 
     if (!ascendingTimerInterval) {
       ascendingTimerInterval = setInterval(updateAscendingStopwatch, 10);
-    }
-
-    const speedAvgEl = document.getElementById("sw-speed-avg");
-    const speedDispEl = document.getElementById("sw-speed-disp");
-    const laps = Number(poolSessionState.laps || 0);
-    const lastSplit = Number(poolSessionState.last_lap_split || 0);
-    const liveSpeed = Number(poolSessionState.live_speed_ms || 0);
-
-    if (speedAvgEl) speedAvgEl.textContent = `${liveSpeed.toFixed(2)} m/s`;
-    if (speedDispEl) {
-      speedDispEl.textContent = laps > 0
-        ? `Vuelta #${laps} | Parcial: ${lastSplit.toFixed(3)} s`
-        : "En curso: esperando 1ª vuelta (A→B→A)";
     }
 
     const pad2SplitEl = document.getElementById("pad2-ab-split");
