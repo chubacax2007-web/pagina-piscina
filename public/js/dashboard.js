@@ -17,7 +17,7 @@ let pendingSessionPayload = null;
 let isPollingSmartwatch = false;
 let batteryAlertShown = false;
 
-const LIVE_POINTS = 20; // ~4 segundos de historial en vivo (20 x 200ms)
+const LIVE_POINTS = 20; // ~2 segundos de historial en vivo (20 x 100ms)
 let liveForceLeftBuffer = Array(LIVE_POINTS).fill(0);
 let liveForceRightBuffer = Array(LIVE_POINTS).fill(0);
 let liveArmBuffer = Array(LIVE_POINTS).fill(0);
@@ -37,8 +37,10 @@ function calcTakeoffSpeed(forceN, contactSec) {
 let strokeSegments = [
   { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
 ];
-let strokePhaseState = null; // null | "WATER" | "AIR"
+let strokePhaseState = null;   // null | "FRONT" | "BACK"
+let strokeAnchorPhase = null;  // Zona inicial de referencia para contar desde la 1ª brazada
 let strokeCycleStartMs = 0;
+let lastAnchorExitMs = 0;
 
 let padStateInitialized = false;
 let prevPad1Live = false;
@@ -114,7 +116,9 @@ function advanceStrokeSegment(targetNextRoute) {
 
   // Reinicia fase para que el giro en pared no genere una brazada falsa
   strokePhaseState = null;
+  strokeAnchorPhase = null;
   strokeCycleStartMs = 0;
+  lastAnchorExitMs = 0;
   renderStrokeHistory();
 }
 
@@ -139,7 +143,9 @@ function handlePlatformTouchForStrokes(platform) {
       // Toque de salida inicial desde Punto A
       current.startedAt = now;
       strokePhaseState = null;
+      strokeAnchorPhase = null;
       strokeCycleStartMs = 0;
+      lastAnchorExitMs = 0;
       lastPadSwitchMs = now;
     }
   }
@@ -147,32 +153,54 @@ function handlePlatformTouchForStrokes(platform) {
 
 function processStrokeCycleAngle(armCycle360) {
   const now = Date.now();
-  const inWaterZone = armCycle360 >= 20 && armCycle360 <= 160;
-  const inAirZone = armCycle360 >= 200 && armCycle360 <= 340;
+  const rad = (armCycle360 * Math.PI) / 180;
+  const vx = Math.cos(rad); // +1 adelante (0° Entrada), -1 atrás (180° Empuje)
 
-  if (inWaterZone) {
-    if (strokePhaseState === null) {
-      strokePhaseState = "WATER";
-      strokeCycleStartMs = now;
-    } else if (strokePhaseState === "AIR") {
-      // Completó un ciclo real (AGUA -> AIRE -> AGUA)
-      const strokeSec = (now - strokeCycleStartMs) / 1000;
-      if (strokeSec >= 0.4 && strokeSec <= 20.0) {
-        const current = getActiveStrokeSegment();
-        current.strokes.push(Number(strokeSec.toFixed(2)));
-        renderStrokeHistory();
-      }
-      strokePhaseState = "WATER";
-      strokeCycleStartMs = now;
-    }
-  } else if (inAirZone) {
-    if (strokePhaseState === null) {
-      strokePhaseState = "AIR";
-      strokeCycleStartMs = now;
-    } else if (strokePhaseState === "WATER") {
-      strokePhaseState = "AIR";
-    }
+  // Detecta el ciclo real adelante <-> atrás incluso con codo doblado (sin exigir 270°)
+  let detectedZone = null;
+  if (vx >= 0.35) {
+    detectedZone = "FRONT";
+  } else if (vx <= -0.25) {
+    detectedZone = "BACK";
   }
+  if (!detectedZone) return;
+
+  if (strokePhaseState === null) {
+    strokePhaseState = detectedZone;
+    strokeAnchorPhase = detectedZone;
+    strokeCycleStartMs = now;
+    lastAnchorExitMs = now;
+    return;
+  }
+
+  // Mientras permanezca en la zona de inicio, guarda el último instante antes de arrancar
+  if (detectedZone === strokePhaseState) {
+    if (detectedZone === strokeAnchorPhase) {
+      lastAnchorExitMs = now;
+    }
+    return;
+  }
+
+  // Cambio de zona (FRONT -> BACK o BACK -> FRONT)
+  strokePhaseState = detectedZone;
+
+  if (detectedZone !== strokeAnchorPhase) {
+    // Si estuvo pausado en la pared > 3.5s antes de iniciar la brazada, reancla el inicio real
+    if ((now - strokeCycleStartMs) > 3500 && lastAnchorExitMs > strokeCycleStartMs) {
+      strokeCycleStartMs = lastAnchorExitMs;
+    }
+    return;
+  }
+
+  // Regresó a la zona de referencia: completó 1 ciclo real (ida + vuelta)
+  const strokeSec = (now - strokeCycleStartMs) / 1000;
+  if (strokeSec >= 0.45 && strokeSec <= 6.0) {
+    const current = getActiveStrokeSegment();
+    current.strokes.push(Number(strokeSec.toFixed(2)));
+    renderStrokeHistory();
+  }
+  strokeCycleStartMs = now;
+  lastAnchorExitMs = now;
 }
 
 function computeRouteStatsFromSegments(segments, routeLabel) {
@@ -284,7 +312,9 @@ function resetStrokeHistory() {
     { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
   ];
   strokePhaseState = null;
+  strokeAnchorPhase = null;
   strokeCycleStartMs = 0;
+  lastAnchorExitMs = 0;
   lastPadSwitchMs = 0;
   renderStrokeHistory();
 }
@@ -368,7 +398,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderStrokeHistory();
   loadInitialData();
   setInterval(pollPoolSessionStatus, 1000);
-  setInterval(pollSmartwatchLive, 200);
+  setInterval(pollSmartwatchLive, 100);
 });
 
 async function loadInitialData() {
@@ -1026,7 +1056,7 @@ async function pollSmartwatchLive() {
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
 
-      // Conteo real de brazadas por ciclo completo (AGUA <-> AIRE)
+      // Conteo real de brazadas por vaivén Adelante <-> Atrás (compatible con codo doblado)
       processStrokeCycleAngle(armCycle360);
 
       // Mostrar frecuencia real calculada (nunca valor de ejemplo)
@@ -1316,7 +1346,7 @@ function renderComparisonChart(sessions) {
 
 function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = null, isLive = false) {
   const liveLabels = Array.from({ length: LIVE_POINTS }, (_, i) =>
-    i === LIVE_POINTS - 1 ? "Ahora" : `-${((LIVE_POINTS - 1 - i) * 0.2).toFixed(1)}s`
+    i === LIVE_POINTS - 1 ? "Ahora" : `-${((LIVE_POINTS - 1 - i) * 0.1).toFixed(1)}s`
   );
 
   if (forceChartInstance) {
