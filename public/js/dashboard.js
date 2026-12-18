@@ -25,12 +25,37 @@ let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 
 const SWIMMER_MASS_KG = 70; // Masa de referencia del nadador (kg)
 const STROKE_SEGMENTS_STORAGE_KEY = "sw_stroke_segments_by_session";
+const POOL_LENGTH_STORAGE_KEY = "sw_pool_length_m";
+const ALLOWED_POOL_LENGTHS = [25, 50, 100];
+
+let selectedPoolLengthM = (() => {
+  const saved = Number(localStorage.getItem(POOL_LENGTH_STORAGE_KEY));
+  return ALLOWED_POOL_LENGTHS.includes(saved) ? saved : 25;
+})();
 
 // Umbrales del detector de brazadas (adaptado también a brazadas cortas <= 60°)
 const STROKE_MIN_AMP_DEG = 35;    // Recorrido mínimo por sentido para validar una brazada corta (35° - 60°+)
 const STROKE_REVERSAL_DEG = 12;   // Cambio mínimo en sentido contrario para confirmar retorno
 const STROKE_NOISE_DELTA_DEG = 3; // Ruido mínimo ignorado entre lecturas
 const STROKE_FEINT_DEG = 10;      // Amague inicial pequeño antes de arrancar
+
+function syncPoolLengthUi() {
+  const selectEl = document.getElementById("pool-length-select");
+  if (selectEl) selectEl.value = String(selectedPoolLengthM);
+
+  const pad2LabelEl = document.getElementById("pad2-pool-length-label");
+  if (pad2LabelEl) pad2LabelEl.textContent = `${selectedPoolLengthM} m`;
+}
+
+function changePoolLength(value) {
+  const parsed = Number(value);
+  if (!ALLOWED_POOL_LENGTHS.includes(parsed)) return;
+  selectedPoolLengthM = parsed;
+  localStorage.setItem(POOL_LENGTH_STORAGE_KEY, String(selectedPoolLengthM));
+  syncPoolLengthUi();
+  updatePoolSessionUi();
+  renderStrokeHistory();
+}
 
 function calcTakeoffSpeed(forceN, contactSec) {
   if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
@@ -105,36 +130,52 @@ function loadStoredStrokeSegmentsMap() {
   }
 }
 
-function saveStrokeSegmentsForSession(sessionId, segments) {
+function saveStrokeSegmentsForSession(sessionId, segments, poolLengthM = selectedPoolLengthM) {
   if (!sessionId || !Array.isArray(segments)) return;
   try {
     const map = loadStoredStrokeSegmentsMap();
-    map[sessionId] = segments.map(seg => ({
-      number: seg.number,
-      route: seg.route,
-      strokes: [...seg.strokes],
-      active: false,
-      startedAt: seg.startedAt,
-      endedAt: seg.endedAt || Date.now()
-    }));
+    map[sessionId] = {
+      pool_length_m: poolLengthM,
+      segments: segments.map(seg => ({
+        number: seg.number,
+        route: seg.route,
+        strokes: [...seg.strokes],
+        active: false,
+        startedAt: seg.startedAt,
+        endedAt: seg.endedAt || Date.now()
+      }))
+    };
     localStorage.setItem(STROKE_SEGMENTS_STORAGE_KEY, JSON.stringify(map));
   } catch (e) {
     console.warn("[saveStrokeSegmentsForSession]", e);
   }
 }
 
-function getStrokeSegmentsForExport(targetSession) {
+function getStrokeExportData(targetSession) {
   if (targetSession && Array.isArray(targetSession.stroke_segments) && targetSession.stroke_segments.length > 0) {
-    return targetSession.stroke_segments;
+    return {
+      poolLengthM: Number(targetSession.pool_length_m) || selectedPoolLengthM,
+      segments: targetSession.stroke_segments
+    };
   }
   if (targetSession && targetSession.id) {
     const map = loadStoredStrokeSegmentsMap();
-    if (Array.isArray(map[targetSession.id]) && map[targetSession.id].length > 0) {
-      return map[targetSession.id];
+    const stored = map[targetSession.id];
+    if (Array.isArray(stored) && stored.length > 0) {
+      return { poolLengthM: selectedPoolLengthM, segments: stored };
+    }
+    if (stored && Array.isArray(stored.segments) && stored.segments.length > 0) {
+      return {
+        poolLengthM: Number(stored.pool_length_m) || selectedPoolLengthM,
+        segments: stored.segments
+      };
     }
   }
   const hasLiveStrokes = strokeSegments.some(seg => Array.isArray(seg.strokes) && seg.strokes.length > 0);
-  return hasLiveStrokes ? strokeSegments : [];
+  return {
+    poolLengthM: selectedPoolLengthM,
+    segments: hasLiveStrokes ? strokeSegments : []
+  };
 }
 
 function getActiveStrokeSegment() {
@@ -347,13 +388,14 @@ function processStrokeCycleAngle(armCycle360) {
   }
 }
 
-function computeRouteStatsFromSegments(segments, routeLabel) {
+function computeRouteStatsFromSegments(segments, routeLabel, poolLengthM = selectedPoolLengthM) {
   const segs = segments.filter(s => s.route === routeLabel && Array.isArray(s.strokes) && s.strokes.length > 0);
   const all = segs.flatMap(s => s.strokes);
   const avgStrokesPerLeg = segs.length > 0 ? all.length / segs.length : 0;
   const avgTime = all.length > 0 ? all.reduce((a, b) => a + b, 0) / all.length : 0;
   const spm = avgTime > 0 ? 60 / avgTime : 0;
-  return { count: all.length, legs: segs.length, avgStrokesPerLeg, avgTime, spm };
+  const strokeLengthM = avgStrokesPerLeg > 0 ? poolLengthM / avgStrokesPerLeg : 0;
+  return { count: all.length, legs: segs.length, avgStrokesPerLeg, avgTime, spm, strokeLengthM };
 }
 
 function getRealGlobalStrokeSpm() {
@@ -375,6 +417,7 @@ function renderStrokeHistory() {
   const avgPerLeg = segsWithStrokes.length > 0
     ? allStrokes.length / segsWithStrokes.length
     : 0;
+  const avgStrokeLen = avgPerLeg > 0 ? selectedPoolLengthM / avgPerLeg : 0;
 
   const badgeEl = document.getElementById("sw-active-segment-badge");
   const spmEl = document.getElementById("sw-freq-spm");
@@ -384,7 +427,7 @@ function renderStrokeHistory() {
   const listEl = document.getElementById("sw-stroke-history-list");
 
   if (badgeEl) {
-    badgeEl.textContent = `● Tramo #${activeSeg.number} en curso: ${activeSeg.route} (Automático por Plataformas)`;
+    badgeEl.textContent = `● Tramo #${activeSeg.number} en curso: ${activeSeg.route} (Piscina ${selectedPoolLengthM} m)`;
     badgeEl.className = activeSeg.route === "A → B"
       ? "bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-black"
       : "bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full text-[11px] font-black";
@@ -393,25 +436,31 @@ function renderStrokeHistory() {
   if (spmEl) spmEl.textContent = `${freqSpm.toFixed(1)} braz/min`;
   if (avgEl) avgEl.textContent = `${avgSec.toFixed(2)} s`;
   if (countEl) countEl.textContent = `${allStrokes.length}`;
-  if (avgLegEl) avgLegEl.textContent = `Promedio por tramo: ${avgPerLeg.toFixed(1)} brazadas (${segsWithStrokes.length} tramos)`;
+  if (avgLegEl) {
+    avgLegEl.textContent = `Prom./tramo: ${avgPerLeg.toFixed(1)} braz | Long.: ${avgStrokeLen.toFixed(2)} m/braz (${selectedPoolLengthM} m)`;
+  }
 
   // Promedios separados A -> B y B -> A
-  const ab = computeRouteStatsFromSegments(strokeSegments, "A → B");
-  const ba = computeRouteStatsFromSegments(strokeSegments, "B → A");
+  const ab = computeRouteStatsFromSegments(strokeSegments, "A → B", selectedPoolLengthM);
+  const ba = computeRouteStatsFromSegments(strokeSegments, "B → A", selectedPoolLengthM);
 
   const abStrokesEl = document.getElementById("sw-ab-strokes-avg");
   const abTimeEl = document.getElementById("sw-ab-time-avg");
   const abSpmEl = document.getElementById("sw-ab-spm");
+  const abLenEl = document.getElementById("sw-ab-stroke-len");
   if (abStrokesEl) abStrokesEl.textContent = ab.avgStrokesPerLeg.toFixed(1);
   if (abTimeEl) abTimeEl.textContent = `${ab.avgTime.toFixed(2)} s`;
   if (abSpmEl) abSpmEl.textContent = `${ab.spm.toFixed(1)} braz/min`;
+  if (abLenEl) abLenEl.textContent = `${ab.strokeLengthM.toFixed(2)} m/braz`;
 
   const baStrokesEl = document.getElementById("sw-ba-strokes-avg");
   const baTimeEl = document.getElementById("sw-ba-time-avg");
   const baSpmEl = document.getElementById("sw-ba-spm");
+  const baLenEl = document.getElementById("sw-ba-stroke-len");
   if (baStrokesEl) baStrokesEl.textContent = ba.avgStrokesPerLeg.toFixed(1);
   if (baTimeEl) baTimeEl.textContent = `${ba.avgTime.toFixed(2)} s`;
   if (baSpmEl) baSpmEl.textContent = `${ba.spm.toFixed(1)} braz/min`;
+  if (baLenEl) baLenEl.textContent = `${ba.strokeLengthM.toFixed(2)} m/braz`;
 
   if (listEl) {
     if (allStrokes.length === 0 && strokeSegments.length <= 1) {
@@ -421,6 +470,7 @@ function renderStrokeHistory() {
         const segCount = seg.strokes.length;
         const segAvg = segCount > 0 ? seg.strokes.reduce((a, b) => a + b, 0) / segCount : 0;
         const segSpm = segAvg > 0 ? 60 / segAvg : 0;
+        const segStrokeLen = segCount > 0 ? selectedPoolLengthM / segCount : 0;
         const isAB = seg.route === "A → B";
         const borderClass = isAB ? "border-emerald-200 bg-emerald-50/40" : "border-indigo-200 bg-indigo-50/40";
         const pillClass = isAB ? "bg-emerald-100 text-emerald-800" : "bg-indigo-100 text-indigo-800";
@@ -435,11 +485,11 @@ function renderStrokeHistory() {
           <div class="p-3 rounded-xl border ${borderClass}">
             <div class="flex flex-wrap justify-between items-center gap-2 text-xs">
               <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded-full font-black text-[11px] ${pillClass}">Tramo #${seg.number}: ${seg.route}</span>
+                <span class="px-2 py-0.5 rounded-full font-black text-[11px] ${pillClass}">Tramo #${seg.number}: ${seg.route} (${selectedPoolLengthM} m)</span>
                 ${seg.active ? '<span class="text-[10px] font-black text-emerald-600 uppercase">● En curso</span>' : '<span class="text-[10px] font-bold text-slate-400 uppercase">Completado</span>'}
               </div>
               <div class="font-bold text-slate-700 text-[11px]">
-                <strong>${segCount}</strong> brazadas | Prom: <strong>${segAvg.toFixed(2)} s</strong> | <strong>${segSpm.toFixed(1)} braz/min</strong>
+                <strong>${segCount}</strong> brazadas | Prom: <strong>${segAvg.toFixed(2)} s</strong> | <strong>${segSpm.toFixed(1)} braz/min</strong> | Long: <strong>${segStrokeLen.toFixed(2)} m/braz</strong>
               </div>
             </div>
             ${strokesHtml}
@@ -536,6 +586,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.warn("[auth/me]", error);
   }
 
+  syncPoolLengthUi();
   renderStrokeHistory();
   loadInitialData();
   setInterval(pollPoolSessionStatus, 1000);
@@ -608,6 +659,7 @@ function exportSessionPdf(sessionId) {
     return;
   }
 
+  const { poolLengthM } = getStrokeExportData(targetSession);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
 
@@ -619,7 +671,7 @@ function exportSessionPdf(sessionId) {
   doc.text("SWiiTroom - Reporte Biomecanico y Cronometrico", 14, 16);
   doc.setFontSize(10);
   doc.setFont("helvetica", "normal");
-  doc.text(`Sistema IoT de Evaluacion Tecnica en Natacion | ID Sesion: ${targetSession.id} | Fecha: ${targetSession.date}`, 14, 25);
+  doc.text(`Sistema IoT de Evaluacion Tecnica en Natacion | ID Sesion: ${targetSession.id} | Piscina: ${poolLengthM} m | Fecha: ${targetSession.date}`, 14, 25);
 
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(12);
@@ -628,11 +680,12 @@ function exportSessionPdf(sessionId) {
 
   doc.autoTable({
     startY: 49,
-    head: [["Atleta Evaluado", "Estilo Oficial", "Distancia", "Fecha de Registro", "Estado de Validacion"]],
+    head: [["Atleta Evaluado", "Estilo Oficial", "Distancia", "Piscina", "Fecha de Registro", "Estado de Validacion"]],
     body: [[
       targetSession.athlete,
       targetSession.style,
       targetSession.distance,
+      `${poolLengthM} m`,
       targetSession.date,
       "Verificado (IMU 9-DoF + Plataformas)"
     ]],
@@ -685,7 +738,7 @@ function exportSessionPdf(sessionId) {
   doc.text("4. Diagnostico Tecnico Automatizado:", 14, doc.lastAutoTable.finalY + 12);
   doc.setFontSize(10);
   doc.setFont("helvetica", "normal");
-  const diagnosisText = `El atleta ${targetSession.athlete} registro una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} brazadas/min y un tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s. El angulo de brazo (${armAngle} grados) y la pronacion/supinacion de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
+  const diagnosisText = `El atleta ${targetSession.athlete} registro en piscina de ${poolLengthM} m una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con una frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} brazadas/min y un tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s. El angulo de brazo (${armAngle} grados) y la pronacion/supinacion de muneca (${targetSession.shoulder_angle.avg} grados) se mantienen dentro del rango de eficiencia hidrodinamica.`;
   const wrappedDiagnosis = doc.splitTextToSize(diagnosisText, 182);
   doc.text(wrappedDiagnosis, 14, doc.lastAutoTable.finalY + 19);
 
@@ -739,6 +792,7 @@ function exportSessionExcelTable(sessionId) {
     border: thinBorder
   });
 
+  const { poolLengthM: exportPoolLength, segments: exportSegments } = getStrokeExportData(targetSession);
   const asymmetry = Math.abs(targetSession.force_left.avg - targetSession.force_right.avg);
   const asymmetryPct = ((asymmetry / Math.max(1, targetSession.force_right.avg)) * 100).toFixed(1);
   const armAngle = targetSession.elbow_angle.phase_pull ?? targetSession.elbow_angle.avg;
@@ -746,11 +800,11 @@ function exportSessionExcelTable(sessionId) {
   // Hoja 1: Ficha Técnica
   const summarySheetRows = [
     ["SWiiTroom - Reporte Biomecánico y Cronométrico (Formato Tabla)", "", "", "", "", ""],
-    [`Sistema IoT de Evaluación Técnica en Natación | ID Sesión: ${targetSession.id} | Fecha: ${targetSession.date}`, "", "", "", "", ""],
+    [`Sistema IoT de Evaluación Técnica en Natación | ID Sesión: ${targetSession.id} | Piscina: ${exportPoolLength} m | Fecha: ${targetSession.date}`, "", "", "", "", ""],
     ["", "", "", "", "", ""],
     ["1. Información General de la Prueba", "", "", "", "", ""],
-    ["Atleta Evaluado", "Estilo Oficial", "Distancia", "Fecha de Registro", "ID Sesión", "Estado de Validación"],
-    [targetSession.athlete, targetSession.style, targetSession.distance, targetSession.date, targetSession.id, "Verificado (IMU 9-DoF + Plataformas)"],
+    ["Atleta Evaluado", "Estilo Oficial", "Distancia / Piscina", "Fecha de Registro", "ID Sesión", "Estado de Validación"],
+    [targetSession.athlete, targetSession.style, `${targetSession.distance} (Piscina ${exportPoolLength} m)`, targetSession.date, targetSession.id, "Verificado (IMU 9-DoF + Plataformas)"],
     ["", "", "", "", "", ""],
     ["2. Métricas Cronométricas y Cinemáticas (Plataformas de Contacto)", "", "", "", "", ""],
     ["Tiempo Total (s)", "Parcial 50m (s)", "Distancia (m)", "Tiempo Vuelta (s)", "Velocidad Media (m/s)", "Frec. Brazada (braz/min)"],
@@ -772,7 +826,7 @@ function exportSessionExcelTable(sessionId) {
     ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetría: ${asymmetryPct}%`],
     ["", "", "", "", "", ""],
     ["4. Diagnóstico Técnico Automatizado", "", "", "", "", ""],
-    [`El atleta ${targetSession.athlete} registró una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} braz/min y tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s.`, "", "", "", "", ""]
+    [`El atleta ${targetSession.athlete} registró en piscina de ${exportPoolLength} m una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} braz/min y tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s.`, "", "", "", "", ""]
   ];
 
   const summarySheet = XLSX.utils.aoa_to_sheet(summarySheetRows);
@@ -786,7 +840,7 @@ function exportSessionExcelTable(sessionId) {
     { s: { r: 20, c: 0 }, e: { r: 20, c: 5 } }
   ];
   summarySheet["!cols"] = [
-    { wch: 38 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 28 }
+    { wch: 38 }, { wch: 18 }, { wch: 24 }, { wch: 18 }, { wch: 20 }, { wch: 28 }
   ];
 
   for (let col = 0; col <= 5; col++) {
@@ -900,10 +954,9 @@ function exportSessionExcelTable(sessionId) {
     }
   }
 
-  // Hoja 3: Histórico de Brazadas Punto a Punto (A -> B y B -> A)
-  const exportSegments = getStrokeSegmentsForExport(targetSession);
-  const abStats = computeRouteStatsFromSegments(exportSegments, "A → B");
-  const baStats = computeRouteStatsFromSegments(exportSegments, "B → A");
+  // Hoja 3: Histórico de Brazadas Punto a Punto (A -> B y B -> A) + Longitud de Piscina
+  const abStats = computeRouteStatsFromSegments(exportSegments, "A → B", exportPoolLength);
+  const baStats = computeRouteStatsFromSegments(exportSegments, "B → A", exportPoolLength);
   const allExportStrokes = exportSegments.flatMap(s => s.strokes || []);
   const legsWithData = exportSegments.filter(s => (s.strokes || []).length > 0);
   const generalAvgTime = allExportStrokes.length > 0
@@ -913,33 +966,35 @@ function exportSessionExcelTable(sessionId) {
   const generalAvgPerLeg = legsWithData.length > 0
     ? allExportStrokes.length / legsWithData.length
     : 0;
+  const generalStrokeLen = generalAvgPerLeg > 0 ? exportPoolLength / generalAvgPerLeg : 0;
 
   const strokeSheetRows = [
-    ["SWiiTroom - Histórico de Brazadas Punto a Punto (A → B / B → A)", "", "", "", "", ""],
-    [`Atleta: ${targetSession.athlete} | ID Sesión: ${targetSession.id} | Estilo: ${targetSession.style} (${targetSession.distance})`, "", "", "", "", ""],
-    ["", "", "", "", "", ""],
-    ["1. Resumen Comparativo por Sentido (A → B vs. B → A)", "", "", "", "", ""],
-    ["Sentido / Resumen", "Tramos", "Total Brazadas", "Prom. Brazadas / Tramo", "Prom. Tiempo / Brazada (s)", "Frecuencia Media (braz/min)"],
-    ["Tramos A → B", abStats.legs, abStats.count, Number(abStats.avgStrokesPerLeg.toFixed(1)), Number(abStats.avgTime.toFixed(2)), Number(abStats.spm.toFixed(1))],
-    ["Tramos B → A", baStats.legs, baStats.count, Number(baStats.avgStrokesPerLeg.toFixed(1)), Number(baStats.avgTime.toFixed(2)), Number(baStats.spm.toFixed(1))],
-    ["PROMEDIO GENERAL", legsWithData.length, allExportStrokes.length, Number(generalAvgPerLeg.toFixed(1)), Number(generalAvgTime.toFixed(2)), Number(generalSpm.toFixed(1))],
-    ["", "", "", "", "", ""]
+    [`SWiiTroom - Histórico de Brazadas Punto a Punto (Piscina ${exportPoolLength} m)`, "", "", "", "", "", ""],
+    [`Atleta: ${targetSession.athlete} | ID Sesión: ${targetSession.id} | Estilo: ${targetSession.style} (${targetSession.distance}) | Piscina: ${exportPoolLength} m`, "", "", "", "", "", ""],
+    ["", "", "", "", "", "", ""],
+    ["1. Resumen Comparativo por Sentido (A → B vs. B → A)", "", "", "", "", "", ""],
+    ["Sentido / Resumen", "Tramos", "Total Brazadas", "Prom. Brazadas / Tramo", "Prom. Tiempo / Brazada (s)", "Frecuencia Media (braz/min)", "Long. Brazada (m/braz)"],
+    ["Tramos A → B", abStats.legs, abStats.count, Number(abStats.avgStrokesPerLeg.toFixed(1)), Number(abStats.avgTime.toFixed(2)), Number(abStats.spm.toFixed(1)), Number(abStats.strokeLengthM.toFixed(2))],
+    ["Tramos B → A", baStats.legs, baStats.count, Number(baStats.avgStrokesPerLeg.toFixed(1)), Number(baStats.avgTime.toFixed(2)), Number(baStats.spm.toFixed(1)), Number(baStats.strokeLengthM.toFixed(2))],
+    ["PROMEDIO GENERAL", legsWithData.length, allExportStrokes.length, Number(generalAvgPerLeg.toFixed(1)), Number(generalAvgTime.toFixed(2)), Number(generalSpm.toFixed(1)), Number(generalStrokeLen.toFixed(2))],
+    ["", "", "", "", "", "", ""]
   ];
 
   const sec2TitleRow = strokeSheetRows.length;
-  strokeSheetRows.push(["2. Resumen por Tramo Registrado", "", "", "", "", ""]);
+  strokeSheetRows.push([`2. Resumen por Tramo Registrado (${exportPoolLength} m por tramo)`, "", "", "", "", "", ""]);
   const sec2HeaderRow = strokeSheetRows.length;
-  strokeSheetRows.push(["Tramo #", "Sentido", "Total Brazadas", "Prom. Tiempo (s)", "Frecuencia (braz/min)", "Detalle de Brazadas"]);
+  strokeSheetRows.push(["Tramo #", "Sentido", "Total Brazadas", "Prom. Tiempo (s)", "Frecuencia (braz/min)", "Long. Brazada (m)", "Detalle de Brazadas"]);
 
   const sec2DataStart = strokeSheetRows.length;
   if (exportSegments.length === 0) {
-    strokeSheetRows.push(["-", "-", 0, 0, 0, "Sin brazadas registradas en esta sesión"]);
+    strokeSheetRows.push(["-", "-", 0, 0, 0, 0, "Sin brazadas registradas en esta sesión"]);
   } else {
     exportSegments.forEach(seg => {
       const list = seg.strokes || [];
       const count = list.length;
       const avg = count > 0 ? list.reduce((a, b) => a + b, 0) / count : 0;
       const spm = avg > 0 ? 60 / avg : 0;
+      const segLen = count > 0 ? exportPoolLength / count : 0;
       const detailText = count > 0
         ? list.map((sec, idx) => `${idx + 1}: ${Number(sec).toFixed(2)}s`).join(" | ")
         : "Sin brazadas";
@@ -949,17 +1004,18 @@ function exportSessionExcelTable(sessionId) {
         count,
         Number(avg.toFixed(2)),
         Number(spm.toFixed(1)),
+        Number(segLen.toFixed(2)),
         detailText
       ]);
     });
   }
   const sec2DataEnd = strokeSheetRows.length - 1;
 
-  strokeSheetRows.push(["", "", "", "", "", ""]);
+  strokeSheetRows.push(["", "", "", "", "", "", ""]);
   const sec3TitleRow = strokeSheetRows.length;
-  strokeSheetRows.push(["3. Histórico Detallado Brazada por Brazada", "", "", "", "", ""]);
+  strokeSheetRows.push(["3. Histórico Detallado Brazada por Brazada", "", "", "", "", "", ""]);
   const sec3HeaderRow = strokeSheetRows.length;
-  strokeSheetRows.push(["Tramo #", "Sentido", "Brazada #", "Tiempo por Ciclo (s)", "Frecuencia (braz/min)", "Registro"]);
+  strokeSheetRows.push(["Tramo #", "Sentido", "Brazada #", "Tiempo por Ciclo (s)", "Frecuencia (braz/min)", "Piscina (m)", "Registro"]);
 
   const sec3DataStart = strokeSheetRows.length;
   let detailCount = 0;
@@ -973,29 +1029,30 @@ function exportSessionExcelTable(sessionId) {
         idx + 1,
         Number(val.toFixed(2)),
         Number(instSpm.toFixed(1)),
+        exportPoolLength,
         `- ${idx + 1}: ${val.toFixed(2)} s`
       ]);
       detailCount++;
     });
   });
   if (detailCount === 0) {
-    strokeSheetRows.push(["-", "-", "-", 0, 0, "Sin brazadas registradas"]);
+    strokeSheetRows.push(["-", "-", "-", 0, 0, exportPoolLength, "Sin brazadas registradas"]);
   }
   const sec3DataEnd = strokeSheetRows.length - 1;
 
   const strokeSheet = XLSX.utils.aoa_to_sheet(strokeSheetRows);
   strokeSheet["!merges"] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } },
-    { s: { r: 3, c: 0 }, e: { r: 3, c: 5 } },
-    { s: { r: sec2TitleRow, c: 0 }, e: { r: sec2TitleRow, c: 5 } },
-    { s: { r: sec3TitleRow, c: 0 }, e: { r: sec3TitleRow, c: 5 } }
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 6 } },
+    { s: { r: sec2TitleRow, c: 0 }, e: { r: sec2TitleRow, c: 6 } },
+    { s: { r: sec3TitleRow, c: 0 }, e: { r: sec3TitleRow, c: 6 } }
   ];
   strokeSheet["!cols"] = [
-    { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 26 }, { wch: 46 }
+    { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 26 }, { wch: 22 }, { wch: 46 }
   ];
 
-  for (let col = 0; col <= 5; col++) {
+  for (let col = 0; col <= 6; col++) {
     if (strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })].s = bannerTitleStyle;
     if (strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })].s = bannerSubStyle;
 
@@ -1022,13 +1079,13 @@ function exportSessionExcelTable(sessionId) {
     if (strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })].s = createHeaderStyle("0369A1");
     for (let row = sec2DataStart; row <= sec2DataEnd; row++) {
       const ref = XLSX.utils.encode_cell({ r: row, c: col });
-      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 5 ? "left" : "center");
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 6 ? "left" : "center");
     }
 
     if (strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })].s = createHeaderStyle("4F46E5");
     for (let row = sec3DataStart; row <= sec3DataEnd; row++) {
       const ref = XLSX.utils.encode_cell({ r: row, c: col });
-      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 2, col === 5 ? "left" : "center");
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 2, col === 6 ? "left" : "center");
     }
   }
 
@@ -1608,12 +1665,13 @@ function openConfirmModal(athlete, style, distance, title) {
     athlete,
     style,
     distance,
+    pool_length_m: selectedPoolLengthM,
     routine_title: title,
     coach: currentUser ? currentUser.name : "Coach"
   };
   document.getElementById("confirm-athlete").textContent = athlete;
   document.getElementById("confirm-style").textContent = style;
-  document.getElementById("confirm-distance").textContent = distance;
+  document.getElementById("confirm-distance").textContent = `${distance} (Piscina ${selectedPoolLengthM} m)`;
   document.getElementById("confirm-title").textContent = title;
   const modal = document.getElementById("confirm-session-modal");
   modal.classList.remove("hidden");
@@ -1660,12 +1718,15 @@ async function finishActivePoolSession() {
   const response = await fetch("/api/session/stop", {
     method: "POST",
     headers: buildJsonHeaders(),
-    body: JSON.stringify({ stroke_segments: currentSegmentsSnapshot })
+    body: JSON.stringify({
+      pool_length_m: selectedPoolLengthM,
+      stroke_segments: currentSegmentsSnapshot
+    })
   });
   const data = await response.json();
   if (data.status === "success") {
     if (data.session && data.session.id) {
-      saveStrokeSegmentsForSession(data.session.id, currentSegmentsSnapshot);
+      saveStrokeSegmentsForSession(data.session.id, currentSegmentsSnapshot, selectedPoolLengthM);
     }
     alert(`Sesión finalizada y guardada para ${data.session.athlete} (${data.session.style} - ${data.session.distance}) en ${data.session.time_sec} s.`);
     const sessionsRes = await fetch("/api/sessions");
@@ -1697,7 +1758,7 @@ function updatePoolSessionUi() {
   if (poolSessionState.active) {
     dotEl.className = "w-3.5 h-3.5 rounded-full bg-emerald-400 animate-ping";
     statusTextEl.textContent = `🟢 CAPTURANDO EN PISCINA: ${poolSessionState.athlete} (${poolSessionState.routine_title || "Sesión activa"})`;
-    metaTextEl.textContent = `${poolSessionState.distance} • ${poolSessionState.style}`;
+    metaTextEl.textContent = `${poolSessionState.distance} • ${poolSessionState.style} • Piscina ${selectedPoolLengthM} m`;
     if (activeBoxEl) activeBoxEl.classList.remove("hidden");
     if (startBtnEl) {
       startBtnEl.disabled = true;
@@ -1709,7 +1770,7 @@ function updatePoolSessionUi() {
     }
     const infoEl = document.getElementById("active-session-info");
     if (infoEl) {
-      infoEl.textContent = `Atleta: ${poolSessionState.athlete} | Estilo: ${poolSessionState.style} | Distancia: ${poolSessionState.distance}`;
+      infoEl.textContent = `Atleta: ${poolSessionState.athlete} | Estilo: ${poolSessionState.style} | Distancia: ${poolSessionState.distance} | Piscina: ${selectedPoolLengthM} m`;
     }
 
     if (!ascendingTimerInterval) {
@@ -1721,7 +1782,9 @@ function updatePoolSessionUi() {
     const padBCount = Number(poolSessionState.pad_b_count || 0);
     const laps = Number(poolSessionState.laps || 0);
     const lastAbSplit = Number(poolSessionState.last_ab_split || 0);
-    const liveAbSpeed = Number(poolSessionState.live_ab_speed_ms || 0);
+    const liveAbSpeed = lastAbSplit > 0
+      ? (selectedPoolLengthM / lastAbSplit)
+      : Number(poolSessionState.live_ab_speed_ms || 0);
 
     // Respaldo automático de cambio de tramo con los contadores de sesión (Punto B y Punto A)
     if (padBCount > prevSessionPadBCount) {
@@ -1735,8 +1798,8 @@ function updatePoolSessionUi() {
     if (pad2SplitEl) pad2SplitEl.textContent = `${lastAbSplit.toFixed(3)} s`;
     if (pad2AbMetaEl) {
       pad2AbMetaEl.textContent = padBCount > 0
-        ? `Parcial #${padBCount} | Vel A→B: ${liveAbSpeed.toFixed(2)} m/s`
-        : "En curso: esperando toque en Punto B";
+        ? `Parcial #${padBCount} (${selectedPoolLengthM} m) | Vel A→B: ${liveAbSpeed.toFixed(2)} m/s`
+        : `En curso (${selectedPoolLengthM} m): esperando toque en Punto B`;
     }
   } else {
     prevSessionPadBCount = 0;
