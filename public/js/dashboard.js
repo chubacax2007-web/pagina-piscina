@@ -24,20 +24,25 @@ let liveArmBuffer = Array(LIVE_POINTS).fill(0);
 let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 
 const SWIMMER_MASS_KG = 70; // Masa de referencia del nadador (kg)
+const BODY_EXTENSION_M = 1.8; // Extensión corporal al despegar los pies de la pared (m)
+const HYDRO_DRAG_K = 18.0; // Coeficiente de arrastre hidrodinámico en flecha (kg/m)
+const DEFAULT_SWIM_SPEED_MS = 1.25; // Velocidad de nado referencial mientras el tramo está en curso
+
 const STROKE_SEGMENTS_STORAGE_KEY = "sw_stroke_segments_by_session";
 const POOL_LENGTH_STORAGE_KEY = "sw_pool_length_m";
 const STROKE_STYLE_STORAGE_KEY = "sw_stroke_style";
 const ALLOWED_POOL_LENGTHS = [25, 50, 100];
 
 // Parámetros biomecánicos referenciales por estilo de natación
-// glideM: descuento referencial por empuje y deslizamiento subacuático en cada tramo
+// glideM: deslizamiento base de respaldo si no hubo empuje registrado en plataforma
+// pulloutBonusM: ajuste subacuático adicional por técnica de salida (ej. filipina en pecho)
 // strokesPerCycle: 2 para estilos alternos (1 ciclo del reloj = izq + der), 1 para simultáneos
 const STYLE_BIOMECHANICS_CONFIG = {
-  Libre:     { label: "Libre (Crol)",  glideM: 5.0, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.80 - 2.40 m/ciclo" },
-  Espalda:   { label: "Espalda",       glideM: 6.0, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.70 - 2.30 m/ciclo" },
-  Pecho:     { label: "Pecho (Braza)", glideM: 6.5, strokesPerCycle: 1, unitCycle: "m/braz",  unitSingle: "m/braz", refRange: "1.40 - 2.10 m/braz" },
-  Mariposa:  { label: "Mariposa",      glideM: 6.0, strokesPerCycle: 1, unitCycle: "m/braz",  unitSingle: "m/braz", refRange: "1.50 - 2.10 m/braz" },
-  Combinado: { label: "Combinado",     glideM: 5.5, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.60 - 2.20 m/ciclo" }
+  Libre:     { label: "Libre (Crol)",  glideM: 5.0, pulloutBonusM: 0.0, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.80 - 2.40 m/ciclo" },
+  Espalda:   { label: "Espalda",       glideM: 6.0, pulloutBonusM: 0.4, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.70 - 2.30 m/ciclo" },
+  Pecho:     { label: "Pecho (Braza)", glideM: 6.5, pulloutBonusM: 1.0, strokesPerCycle: 1, unitCycle: "m/braz",  unitSingle: "m/braz", refRange: "1.40 - 2.10 m/braz" },
+  Mariposa:  { label: "Mariposa",      glideM: 6.0, pulloutBonusM: 0.4, strokesPerCycle: 1, unitCycle: "m/braz",  unitSingle: "m/braz", refRange: "1.50 - 2.10 m/braz" },
+  Combinado: { label: "Combinado",     glideM: 5.5, pulloutBonusM: 0.2, strokesPerCycle: 2, unitCycle: "m/ciclo", unitSingle: "m/braz", refRange: "1.60 - 2.20 m/ciclo" }
 };
 
 function normalizeSwimmingStyle(rawStyle) {
@@ -54,34 +59,125 @@ function getStyleConfig(styleRaw = selectedStrokeStyle) {
   return { key, ...STYLE_BIOMECHANICS_CONFIG[key] };
 }
 
-function calcReferentialStrokeLength(cyclesCount, poolLengthM = selectedPoolLengthM, styleRaw = selectedStrokeStyle) {
+function calcTakeoffSpeed(forceN, contactSec) {
+  if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
+  return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
+}
+
+// Calcula el deslizamiento subacuático dinámico usando la fuerza real de la plataforma
+function calcDynamicGlideDistance(pushForceN, pushContactSec, swimSpeedMs, poolLengthM = selectedPoolLengthM, styleRaw = selectedStrokeStyle) {
   const cfg = getStyleConfig(styleRaw);
   const poolM = Number(poolLengthM) || 25;
-  const effectiveDistM = Math.max(1, poolM - cfg.glideM);
+  const maxAllowedGlide = Math.min(8.5, Math.max(2.0, poolM - 4.0));
 
-  if (!cyclesCount || cyclesCount <= 0) {
-    return {
-      poolM,
-      effectiveDistM,
-      glideM: cfg.glideM,
-      perCycleM: 0,
-      perSingleStrokeM: 0,
-      strokesPerCycle: cfg.strokesPerCycle,
-      unitCycle: cfg.unitCycle,
-      unitSingle: cfg.unitSingle,
-      refRange: cfg.refRange,
-      styleKey: cfg.key,
-      styleLabel: cfg.label
-    };
+  const forceN = Number(pushForceN || 0);
+  const contactSec = Number(pushContactSec || 0);
+
+  if (forceN >= 50 && contactSec > 0.02) {
+    const exitSpeedMs = calcTakeoffSpeed(forceN, contactSec);
+    if (exitSpeedMs >= 0.5) {
+      const refSwimSpeed = (swimSpeedMs && swimSpeedMs >= 0.45 && swimSpeedMs <= 2.5)
+        ? swimSpeedMs
+        : DEFAULT_SWIM_SPEED_MS;
+      const ratio = Math.max(1.0, exitSpeedMs / refSwimSpeed);
+      const rawGlide = BODY_EXTENSION_M + (SWIMMER_MASS_KG / HYDRO_DRAG_K) * Math.log(ratio) + cfg.pulloutBonusM;
+      const glideM = Math.max(2.0, Math.min(maxAllowedGlide, rawGlide));
+      return { glideM, isDynamic: true, exitSpeedMs, pushForceN: forceN, pushContactSec: contactSec };
+    }
   }
 
-  const perCycleM = effectiveDistM / cyclesCount;
+  return {
+    glideM: Math.min(maxAllowedGlide, cfg.glideM),
+    isDynamic: false,
+    exitSpeedMs: 0,
+    pushForceN: forceN,
+    pushContactSec: contactSec
+  };
+}
+
+function calcSegmentStrokeLength(seg, poolLengthM = selectedPoolLengthM, styleRaw = selectedStrokeStyle) {
+  const cfg = getStyleConfig(styleRaw);
+  const poolM = Number(poolLengthM) || 25;
+  const cyclesCount = Array.isArray(seg && seg.strokes) ? seg.strokes.length : 0;
+
+  let swimSpeedMs = DEFAULT_SWIM_SPEED_MS;
+  if (seg && seg.startedAt && seg.endedAt && (seg.endedAt - seg.startedAt) >= 4000) {
+    swimSpeedMs = poolM / ((seg.endedAt - seg.startedAt) / 1000);
+  }
+
+  const glideInfo = calcDynamicGlideDistance(
+    seg ? seg.pushForceN : 0,
+    seg ? seg.pushContactSec : 0,
+    swimSpeedMs,
+    poolM,
+    styleRaw
+  );
+
+  const effectiveDistM = Math.max(1, poolM - glideInfo.glideM);
+  const perCycleM = cyclesCount > 0 ? (effectiveDistM / cyclesCount) : 0;
   const perSingleStrokeM = perCycleM / cfg.strokesPerCycle;
 
   return {
     poolM,
     effectiveDistM,
-    glideM: cfg.glideM,
+    glideM: glideInfo.glideM,
+    isDynamic: glideInfo.isDynamic,
+    exitSpeedMs: glideInfo.exitSpeedMs,
+    pushForceN: glideInfo.pushForceN,
+    pushContactSec: glideInfo.pushContactSec,
+    perCycleM,
+    perSingleStrokeM,
+    strokesPerCycle: cfg.strokesPerCycle,
+    unitCycle: cfg.unitCycle,
+    unitSingle: cfg.unitSingle,
+    refRange: cfg.refRange,
+    styleKey: cfg.key,
+    styleLabel: cfg.label
+  };
+}
+
+function computeAggregateStrokeLength(segments, poolLengthM = selectedPoolLengthM, styleRaw = selectedStrokeStyle) {
+  const cfg = getStyleConfig(styleRaw);
+  const poolM = Number(poolLengthM) || 25;
+  const validSegs = (segments || []).filter(s => Array.isArray(s.strokes) && s.strokes.length > 0);
+
+  if (validSegs.length === 0) {
+    const activeSeg = segments && segments.length > 0 ? segments[segments.length - 1] : null;
+    const baseSl = calcSegmentStrokeLength(activeSeg, poolM, styleRaw);
+    return {
+      ...baseSl,
+      perCycleM: 0,
+      perSingleStrokeM: 0,
+      dynamicLegs: 0,
+      totalLegs: 0
+    };
+  }
+
+  let totalEffectiveM = 0;
+  let totalGlideM = 0;
+  let totalCycles = 0;
+  let dynamicLegs = 0;
+
+  validSegs.forEach(seg => {
+    const segSl = calcSegmentStrokeLength(seg, poolM, styleRaw);
+    totalEffectiveM += segSl.effectiveDistM;
+    totalGlideM += segSl.glideM;
+    totalCycles += seg.strokes.length;
+    if (segSl.isDynamic) dynamicLegs++;
+  });
+
+  const avgGlideM = totalGlideM / validSegs.length;
+  const avgEffectiveDistM = totalEffectiveM / validSegs.length;
+  const perCycleM = totalCycles > 0 ? (totalEffectiveM / totalCycles) : 0;
+  const perSingleStrokeM = perCycleM / cfg.strokesPerCycle;
+
+  return {
+    poolM,
+    effectiveDistM: avgEffectiveDistM,
+    glideM: avgGlideM,
+    isDynamic: dynamicLegs > 0,
+    dynamicLegs,
+    totalLegs: validSegs.length,
     perCycleM,
     perSingleStrokeM,
     strokesPerCycle: cfg.strokesPerCycle,
@@ -137,17 +233,12 @@ function changeStrokeStyle(value) {
   renderStrokeHistory();
 }
 
-function calcTakeoffSpeed(forceN, contactSec) {
-  if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
-  return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
-}
-
 // =========================================================================
 // DETECTOR AUTOMÁTICO DE BRAZADAS PUNTO A PUNTO (A -> B y B -> A)
 // Dual: Giro completo 360° (con interpolación) + Oscilación corta (35° - 60°+)
 // =========================================================================
 let strokeSegments = [
-  { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
+  { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null, pushForceN: 0, pushContactSec: 0 }
 ];
 
 let prevRawAngle = null;
@@ -173,6 +264,8 @@ let prevPad2Live = false;
 let lastSeenPad1Time = "";
 let lastSeenPad2Time = "";
 let lastPadSwitchMs = 0;
+let latestPad1Push = { forceN: 0, contactSec: 0 };
+let latestPad2Push = { forceN: 0, contactSec: 0 };
 
 let prevSessionPadBCount = 0;
 let prevSessionLaps = 0;
@@ -223,7 +316,9 @@ function saveStrokeSegmentsForSession(sessionId, segments, poolLengthM = selecte
         strokes: [...seg.strokes],
         active: false,
         startedAt: seg.startedAt,
-        endedAt: seg.endedAt || Date.now()
+        endedAt: seg.endedAt || Date.now(),
+        pushForceN: Number(seg.pushForceN || 0),
+        pushContactSec: Number(seg.pushContactSec || 0)
       }))
     };
     localStorage.setItem(STROKE_SEGMENTS_STORAGE_KEY, JSON.stringify(map));
@@ -266,12 +361,12 @@ function getStrokeExportData(targetSession) {
 
 function getActiveStrokeSegment() {
   if (strokeSegments.length === 0) {
-    strokeSegments.push({ number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null });
+    strokeSegments.push({ number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null, pushForceN: 0, pushContactSec: 0 });
   }
   return strokeSegments[strokeSegments.length - 1];
 }
 
-function advanceStrokeSegment(targetNextRoute) {
+function advanceStrokeSegment(targetNextRoute, pushForceN = 0, pushContactSec = 0) {
   const now = Date.now();
   const current = getActiveStrokeSegment();
   current.active = false;
@@ -283,7 +378,9 @@ function advanceStrokeSegment(targetNextRoute) {
     strokes: [],
     active: true,
     startedAt: now,
-    endedAt: null
+    endedAt: null,
+    pushForceN: Number(pushForceN || 0),
+    pushContactSec: Number(pushContactSec || 0)
   });
 
   // Reinicia el detector para que el viraje en pared no cuente como brazada
@@ -291,28 +388,61 @@ function advanceStrokeSegment(targetNextRoute) {
   renderStrokeHistory();
 }
 
-function handlePlatformTouchForStrokes(platform) {
+function attachPushForceToActiveSegment(platform, forceN, contactSec) {
+  const f = Number(forceN || 0);
+  const t = Number(contactSec || 0);
+  if (f <= 0 || t <= 0) return;
+
+  const current = getActiveStrokeSegment();
+  const matchesRoute = (platform === "A" && current.route === "A → B") ||
+                       (platform === "B" && current.route === "B → A");
+  const isFreshTakeoff = current.strokes.length === 0 || (Date.now() - current.startedAt) <= 4500;
+
+  if (matchesRoute && isFreshTakeoff) {
+    if (f > current.pushForceN || t > current.pushContactSec) {
+      current.pushForceN = Math.max(current.pushForceN || 0, f);
+      current.pushContactSec = Math.max(current.pushContactSec || 0, t);
+      renderStrokeHistory();
+    }
+  }
+}
+
+function handlePlatformTouchForStrokes(platform, pushForceN = 0, pushContactSec = 0) {
   const now = Date.now();
-  if (now - lastPadSwitchMs < 2500) return; // Anti-rebote del mismo toque
+  const refPush = platform === "A" ? latestPad1Push : latestPad2Push;
+  const f = Number(pushForceN || refPush.forceN || 0);
+  const t = Number(pushContactSec || refPush.contactSec || 0);
+
+  if (now - lastPadSwitchMs < 2500) {
+    // Si es la actualización final del mismo toque (al despegar), guarda su fuerza pico real
+    attachPushForceToActiveSegment(platform, f, t);
+    return;
+  }
 
   const current = getActiveStrokeSegment();
   if (platform === "B") {
     if (current.route === "A → B") {
       lastPadSwitchMs = now;
-      advanceStrokeSegment("B → A");
+      advanceStrokeSegment("B → A", f, t);
     } else if (current.strokes.length === 0) {
       current.startedAt = now;
+      current.pushForceN = f;
+      current.pushContactSec = t;
       resetStrokeDetectorState();
       lastPadSwitchMs = now;
+      renderStrokeHistory();
     }
   } else if (platform === "A") {
     if (current.route === "B → A") {
       lastPadSwitchMs = now;
-      advanceStrokeSegment("A → B");
+      advanceStrokeSegment("A → B", f, t);
     } else if (current.strokes.length === 0) {
       current.startedAt = now;
+      current.pushForceN = f;
+      current.pushContactSec = t;
       resetStrokeDetectorState();
       lastPadSwitchMs = now;
+      renderStrokeHistory();
     }
   }
 }
@@ -417,7 +547,6 @@ function processStrokeCycleAngle(armCycle360) {
         oscReturnDeg = unwrappedAngle;
         oscReturnMs = now;
       } else if ((oscPeakDeg - oscStartDeg) < STROKE_MIN_AMP_DEG && unwrappedAngle < (oscStartDeg - STROKE_FEINT_DEG)) {
-        // Pequeño amague inicial en sentido contrario: reorienta sin perder el ciclo
         oscDir = -1;
         oscStartDeg = oscPeakDeg;
         oscPeakDeg = unwrappedAngle;
@@ -450,7 +579,6 @@ function processStrokeCycleAngle(armCycle360) {
         oscStartDeg = oscReturnDeg;
         oscPeakDeg = unwrappedAngle;
       } else if (unwrappedAngle > oscPeakDeg) {
-        // Solo fue una ligera vacilación en la ida (< 35°): continúa acumulando la ida
         oscStage = "OUTBOUND";
         oscPeakDeg = unwrappedAngle;
       }
@@ -466,7 +594,6 @@ function processStrokeCycleAngle(armCycle360) {
         oscStartDeg = oscReturnDeg;
         oscPeakDeg = unwrappedAngle;
       } else if (unwrappedAngle < oscPeakDeg) {
-        // Solo fue una ligera vacilación en la ida (< 35°): continúa acumulando la ida
         oscStage = "OUTBOUND";
         oscPeakDeg = unwrappedAngle;
       }
@@ -480,7 +607,7 @@ function computeRouteStatsFromSegments(segments, routeLabel, poolLengthM = selec
   const avgStrokesPerLeg = segs.length > 0 ? all.length / segs.length : 0;
   const avgTime = all.length > 0 ? all.reduce((a, b) => a + b, 0) / all.length : 0;
   const spm = avgTime > 0 ? 60 / avgTime : 0;
-  const sl = calcReferentialStrokeLength(avgStrokesPerLeg, poolLengthM, styleRaw);
+  const sl = computeAggregateStrokeLength(segs, poolLengthM, styleRaw);
   return {
     count: all.length,
     legs: segs.length,
@@ -491,6 +618,7 @@ function computeRouteStatsFromSegments(segments, routeLabel, poolLengthM = selec
     strokeLengthSingleM: sl.perSingleStrokeM,
     effectiveDistM: sl.effectiveDistM,
     glideM: sl.glideM,
+    isDynamic: sl.isDynamic,
     unitCycle: sl.unitCycle,
     strokesPerCycle: sl.strokesPerCycle
   };
@@ -517,7 +645,7 @@ function renderStrokeHistory() {
     ? allStrokes.length / segsWithStrokes.length
     : 0;
 
-  const globalSl = calcReferentialStrokeLength(avgPerLeg, selectedPoolLengthM, selectedStrokeStyle);
+  const globalSl = computeAggregateStrokeLength(strokeSegments, selectedPoolLengthM, selectedStrokeStyle);
 
   const badgeEl = document.getElementById("sw-active-segment-badge");
   const spmEl = document.getElementById("sw-freq-spm");
@@ -547,10 +675,11 @@ function renderStrokeHistory() {
     slRefEl.textContent = `${globalSl.perCycleM.toFixed(2)} ${globalSl.unitCycle}`;
   }
   if (slMetaEl) {
+    const glideSource = globalSl.isDynamic ? "Dinámico (Fuerza Plat.)" : "Base estilo";
     if (globalSl.strokesPerCycle === 2) {
-      slMetaEl.textContent = `Brazada simple: ${globalSl.perSingleStrokeM.toFixed(2)} m/braz | Efec: ${globalSl.effectiveDistM.toFixed(1)} m (${selectedPoolLengthM}m - ${globalSl.glideM.toFixed(1)}m)`;
+      slMetaEl.textContent = `Simple: ${globalSl.perSingleStrokeM.toFixed(2)} m/braz | Efec: ${globalSl.effectiveDistM.toFixed(1)} m (-${globalSl.glideM.toFixed(1)} m • ${glideSource})`;
     } else {
-      slMetaEl.textContent = `Simultáneo (1:1) | Efec: ${globalSl.effectiveDistM.toFixed(1)} m (${selectedPoolLengthM}m - ${globalSl.glideM.toFixed(1)}m)`;
+      slMetaEl.textContent = `Simultáneo (1:1) | Efec: ${globalSl.effectiveDistM.toFixed(1)} m (-${globalSl.glideM.toFixed(1)} m • ${glideSource})`;
     }
   }
   if (slRangeEl) {
@@ -587,7 +716,7 @@ function renderStrokeHistory() {
         const segCount = seg.strokes.length;
         const segAvg = segCount > 0 ? seg.strokes.reduce((a, b) => a + b, 0) / segCount : 0;
         const segSpm = segAvg > 0 ? 60 / segAvg : 0;
-        const segSl = calcReferentialStrokeLength(segCount, selectedPoolLengthM, selectedStrokeStyle);
+        const segSl = calcSegmentStrokeLength(seg, selectedPoolLengthM, selectedStrokeStyle);
         const isAB = seg.route === "A → B";
         const borderClass = isAB ? "border-emerald-200 bg-emerald-50/40" : "border-indigo-200 bg-indigo-50/40";
         const pillClass = isAB ? "bg-emerald-100 text-emerald-800" : "bg-indigo-100 text-indigo-800";
@@ -595,6 +724,10 @@ function renderStrokeHistory() {
         const slLabel = segSl.strokesPerCycle === 2
           ? `${segSl.perCycleM.toFixed(2)} m/ciclo (${segSl.perSingleStrokeM.toFixed(2)} m/braz)`
           : `${segSl.perCycleM.toFixed(2)} m/braz`;
+
+        const glideTag = segSl.isDynamic
+          ? `F. salida: ${segSl.pushForceN.toFixed(0)} N → Desliz: ${segSl.glideM.toFixed(1)} m`
+          : `Desliz. base: ${segSl.glideM.toFixed(1)} m`;
 
         const strokesHtml = segCount === 0
           ? '<div class="text-[11px] text-slate-400 italic">Esperando brazadas en este tramo...</div>'
@@ -608,6 +741,7 @@ function renderStrokeHistory() {
               <div class="flex items-center gap-2">
                 <span class="px-2 py-0.5 rounded-full font-black text-[11px] ${pillClass}">Tramo #${seg.number}: ${seg.route} (${selectedPoolLengthM} m)</span>
                 ${seg.active ? '<span class="text-[10px] font-black text-emerald-600 uppercase">● En curso</span>' : '<span class="text-[10px] font-bold text-slate-400 uppercase">Completado</span>'}
+                <span class="text-[10px] font-semibold text-slate-500">(${glideTag})</span>
               </div>
               <div class="font-bold text-slate-700 text-[11px]">
                 <strong>${segCount}</strong> ciclos | Prom: <strong>${segAvg.toFixed(2)} s</strong> | <strong>${segSpm.toFixed(1)} braz/min</strong> | Long. Ref: <strong class="text-sky-700">${slLabel}</strong>
@@ -624,7 +758,7 @@ function renderStrokeHistory() {
 
 function resetStrokeHistory() {
   strokeSegments = [
-    { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
+    { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null, pushForceN: 0, pushContactSec: 0 }
   ];
   resetStrokeDetectorState();
   lastPadSwitchMs = 0;
@@ -782,15 +916,16 @@ function exportSessionPdf(sessionId) {
   }
 
   const { poolLengthM, styleKey, segments } = getStrokeExportData(targetSession);
-  const allStrokes = segments.flatMap(s => s.strokes || []);
-  const legsWithData = segments.filter(s => (s.strokes || []).length > 0);
-  const avgCyclesPerLeg = legsWithData.length > 0 ? allStrokes.length / legsWithData.length : 0;
-  const refSl = calcReferentialStrokeLength(avgCyclesPerLeg, poolLengthM, styleKey);
-  const slPdfValue = avgCyclesPerLeg > 0
+  const refSl = computeAggregateStrokeLength(segments, poolLengthM, styleKey);
+  const hasCycles = refSl.totalLegs > 0;
+  const slPdfValue = hasCycles
     ? (refSl.strokesPerCycle === 2
         ? `${refSl.perCycleM.toFixed(2)} m/ciclo (${refSl.perSingleStrokeM.toFixed(2)} m/braz)`
         : `${refSl.perCycleM.toFixed(2)} m/braz`)
     : "Sin ciclos registrados";
+  const glideMethodLabel = refSl.isDynamic
+    ? `Desliz. dinamico por fuerza de plataforma (${refSl.glideM.toFixed(1)} m)`
+    : `Desliz. base por estilo (${refSl.glideM.toFixed(1)} m)`;
 
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
@@ -859,7 +994,7 @@ function exportSessionPdf(sessionId) {
       ["Angulo de Brazo (Ciclo 0 - 360 deg)", `${armAngle} deg`, `${targetSession.elbow_angle.min} deg`, `${targetSession.elbow_angle.max} deg`, `${targetSession.elbow_angle.iqr} deg`, "Ciclo: 0 - 360 deg"],
       ["Pronacion / Supinacion de Muneca", `${targetSession.shoulder_angle.avg} deg`, `${targetSession.shoulder_angle.min} deg`, `${targetSession.shoulder_angle.max} deg`, `${targetSession.shoulder_angle.iqr} deg`, "Rango: -180 a +180 deg"],
       ["Fases de Brazada (Entrada / Ciclo / Empuje)", `${targetSession.elbow_angle.phase_entry} deg`, `${armAngle} deg`, `${targetSession.elbow_angle.phase_push} deg`, "-", "3 Fases de Brazada"],
-      ["Longitud de Brazada Referencial", slPdfValue, "-", "-", "-", `Efec: ${refSl.effectiveDistM.toFixed(1)} m (${refSl.refRange})`],
+      ["Longitud de Brazada Referencial", slPdfValue, "-", "-", "-", `Efec: ${refSl.effectiveDistM.toFixed(1)} m (${glideMethodLabel})`],
       ["Fuerza Propulsiva Brazo Izquierdo", `${targetSession.force_left.avg} N`, `${targetSession.force_left.min} N`, `${targetSession.force_left.max} N`, "-", "Filtro IQR Aplicado"],
       ["Fuerza Propulsiva Brazo Derecho", `${targetSession.force_right.avg} N`, `${targetSession.force_right.min} N`, `${targetSession.force_right.max} N`, "-", `Asimetria: ${asymmetryPct}%`]
     ],
@@ -872,7 +1007,7 @@ function exportSessionPdf(sessionId) {
   doc.text("4. Diagnostico Tecnico Automatizado:", 14, doc.lastAutoTable.finalY + 12);
   doc.setFontSize(10);
   doc.setFont("helvetica", "normal");
-  const diagnosisText = `El atleta ${targetSession.athlete} registro en piscina de ${poolLengthM} m (${refSl.styleLabel}) una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} brazadas/min, longitud de brazada referencial de ${slPdfValue} (descontando ${refSl.glideM.toFixed(1)} m de deslizamiento subacuatico) y tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s.`;
+  const diagnosisText = `El atleta ${targetSession.athlete} registro en piscina de ${poolLengthM} m (${refSl.styleLabel}) una velocidad media de ${targetSession.speed_ms.toFixed(2)} m/s con frecuencia de ${Number(targetSession.stroke_rate ?? 0).toFixed(1)} brazadas/min, longitud de brazada referencial de ${slPdfValue} (${glideMethodLabel}) y tiempo de vuelta de ${(targetSession.turn_time ?? 0).toFixed(2)} s.`;
   const wrappedDiagnosis = doc.splitTextToSize(diagnosisText, 182);
   doc.text(wrappedDiagnosis, 14, doc.lastAutoTable.finalY + 19);
 
@@ -1089,7 +1224,7 @@ function exportSessionExcelTable(sessionId) {
     }
   }
 
-  // Hoja 3: Histórico de Brazadas Punto a Punto + Longitud Referencial por Estilo y Piscina
+  // Hoja 3: Histórico de Brazadas Punto a Punto + Longitud Referencial Ajustada por Fuerza de Plataforma
   const abStats = computeRouteStatsFromSegments(exportSegments, "A → B", exportPoolLength, exportStyleKey);
   const baStats = computeRouteStatsFromSegments(exportSegments, "B → A", exportPoolLength, exportStyleKey);
   const allExportStrokes = exportSegments.flatMap(s => s.strokes || []);
@@ -1101,35 +1236,37 @@ function exportSessionExcelTable(sessionId) {
   const generalAvgPerLeg = legsWithData.length > 0
     ? allExportStrokes.length / legsWithData.length
     : 0;
-  const generalSl = calcReferentialStrokeLength(generalAvgPerLeg, exportPoolLength, exportStyleKey);
+  const generalSl = computeAggregateStrokeLength(exportSegments, exportPoolLength, exportStyleKey);
+  const glideSubtitle = generalSl.isDynamic
+    ? `Desliz. Prom. Dinámico (Fuerza Plat.): ${generalSl.glideM.toFixed(1)} m`
+    : `Desliz. Base Estilo: ${generalSl.glideM.toFixed(1)} m`;
 
   const strokeSheetRows = [
-    [`SWiiTroom - Brazadas Punto a Punto y Longitud Referencial (Piscina ${exportPoolLength} m • ${styleCfg.label})`, "", "", "", "", "", "", ""],
-    [`Atleta: ${targetSession.athlete} | ID Sesión: ${targetSession.id} | Dist. Efectiva: ${generalSl.effectiveDistM.toFixed(1)} m (${exportPoolLength} m - ${generalSl.glideM.toFixed(1)} m deslizamiento) | Ref.: ${styleCfg.refRange}`, "", "", "", "", "", "", ""],
-    ["", "", "", "", "", "", "", ""],
-    ["1. Resumen Comparativo por Sentido (A → B vs. B → A)", "", "", "", "", "", "", ""],
-    ["Sentido / Resumen", "Tramos", "Total Ciclos", "Prom. Ciclos / Tramo", "Prom. Tiempo / Ciclo (s)", "Frecuencia (braz/min)", `Long. Ref. (${styleCfg.unitCycle})`, "Long. Brazada Simple (m/braz)"],
-    ["Tramos A → B", abStats.legs, abStats.count, Number(abStats.avgStrokesPerLeg.toFixed(1)), Number(abStats.avgTime.toFixed(2)), Number(abStats.spm.toFixed(1)), Number(abStats.strokeLengthCycleM.toFixed(2)), Number(abStats.strokeLengthSingleM.toFixed(2))],
-    ["Tramos B → A", baStats.legs, baStats.count, Number(baStats.avgStrokesPerLeg.toFixed(1)), Number(baStats.avgTime.toFixed(2)), Number(baStats.spm.toFixed(1)), Number(baStats.strokeLengthCycleM.toFixed(2)), Number(baStats.strokeLengthSingleM.toFixed(2))],
-    ["PROMEDIO GENERAL", legsWithData.length, allExportStrokes.length, Number(generalAvgPerLeg.toFixed(1)), Number(generalAvgTime.toFixed(2)), Number(generalSpm.toFixed(1)), Number(generalSl.perCycleM.toFixed(2)), Number(generalSl.perSingleStrokeM.toFixed(2))],
-    ["", "", "", "", "", "", "", ""]
+    [`SWiiTroom - Brazadas Punto a Punto y Longitud Referencial (Piscina ${exportPoolLength} m • ${styleCfg.label})`, "", "", "", "", "", "", "", ""],
+    [`Atleta: ${targetSession.athlete} | ID Sesión: ${targetSession.id} | Dist. Efectiva Prom.: ${generalSl.effectiveDistM.toFixed(1)} m | ${glideSubtitle} | Ref.: ${styleCfg.refRange}`, "", "", "", "", "", "", "", ""],
+    ["", "", "", "", "", "", "", "", ""],
+    ["1. Resumen Comparativo por Sentido (A → B vs. B → A)", "", "", "", "", "", "", "", ""],
+    ["Sentido / Resumen", "Tramos", "Total Ciclos", "Prom. Ciclos / Tramo", "Prom. Tiempo / Ciclo (s)", "Frecuencia (braz/min)", "Desliz. Prom. (m)", `Long. Ref. (${styleCfg.unitCycle})`, "Long. Brazada Simple (m/braz)"],
+    ["Tramos A → B", abStats.legs, abStats.count, Number(abStats.avgStrokesPerLeg.toFixed(1)), Number(abStats.avgTime.toFixed(2)), Number(abStats.spm.toFixed(1)), Number(abStats.glideM.toFixed(2)), Number(abStats.strokeLengthCycleM.toFixed(2)), Number(abStats.strokeLengthSingleM.toFixed(2))],
+    ["Tramos B → A", baStats.legs, baStats.count, Number(baStats.avgStrokesPerLeg.toFixed(1)), Number(baStats.avgTime.toFixed(2)), Number(baStats.spm.toFixed(1)), Number(baStats.glideM.toFixed(2)), Number(baStats.strokeLengthCycleM.toFixed(2)), Number(baStats.strokeLengthSingleM.toFixed(2))],
+    ["PROMEDIO GENERAL", legsWithData.length, allExportStrokes.length, Number(generalAvgPerLeg.toFixed(1)), Number(generalAvgTime.toFixed(2)), Number(generalSpm.toFixed(1)), Number(generalSl.glideM.toFixed(2)), Number(generalSl.perCycleM.toFixed(2)), Number(generalSl.perSingleStrokeM.toFixed(2))],
+    ["", "", "", "", "", "", "", "", ""]
   ];
 
   const sec2TitleRow = strokeSheetRows.length;
-  strokeSheetRows.push([`2. Resumen por Tramo Registrado (${exportPoolLength} m • Efec. ${generalSl.effectiveDistM.toFixed(1)} m)`, "", "", "", "", "", "", ""]);
+  strokeSheetRows.push([`2. Resumen por Tramo Registrado (${exportPoolLength} m • Ajuste Dinámico por Fuerza de Plataforma)`, "", "", "", "", "", "", "", ""]);
   const sec2HeaderRow = strokeSheetRows.length;
-  strokeSheetRows.push(["Tramo #", "Sentido", "Ciclos", "Prom. Tiempo (s)", "Frecuencia (braz/min)", `Long. Ref. (${styleCfg.unitCycle})`, "Long. Simple (m/braz)", "Detalle de Ciclos"]);
+  strokeSheetRows.push(["Tramo #", "Sentido", "Ciclos", "Fuerza Salida (N)", "Desliz. Calc. (m)", "Prom. Tiempo (s)", `Long. Ref. (${styleCfg.unitCycle})`, "Long. Simple (m/braz)", "Detalle de Ciclos"]);
 
   const sec2DataStart = strokeSheetRows.length;
   if (exportSegments.length === 0) {
-    strokeSheetRows.push(["-", "-", 0, 0, 0, 0, 0, "Sin brazadas registradas en esta sesión"]);
+    strokeSheetRows.push(["-", "-", 0, 0, 0, 0, 0, 0, "Sin brazadas registradas en esta sesión"]);
   } else {
     exportSegments.forEach(seg => {
       const list = seg.strokes || [];
       const count = list.length;
       const avg = count > 0 ? list.reduce((a, b) => a + b, 0) / count : 0;
-      const spm = avg > 0 ? 60 / avg : 0;
-      const segSl = calcReferentialStrokeLength(count, exportPoolLength, exportStyleKey);
+      const segSl = calcSegmentStrokeLength(seg, exportPoolLength, exportStyleKey);
       const detailText = count > 0
         ? list.map((sec, idx) => `${idx + 1}: ${Number(sec).toFixed(2)}s`).join(" | ")
         : "Sin brazadas";
@@ -1137,8 +1274,9 @@ function exportSessionExcelTable(sessionId) {
         `Tramo #${seg.number}`,
         seg.route,
         count,
+        segSl.isDynamic ? Number(segSl.pushForceN.toFixed(1)) : "Base estilo",
+        Number(segSl.glideM.toFixed(2)),
         Number(avg.toFixed(2)),
-        Number(spm.toFixed(1)),
         Number(segSl.perCycleM.toFixed(2)),
         Number(segSl.perSingleStrokeM.toFixed(2)),
         detailText
@@ -1147,15 +1285,17 @@ function exportSessionExcelTable(sessionId) {
   }
   const sec2DataEnd = strokeSheetRows.length - 1;
 
-  strokeSheetRows.push(["", "", "", "", "", "", "", ""]);
+  strokeSheetRows.push(["", "", "", "", "", "", "", "", ""]);
   const sec3TitleRow = strokeSheetRows.length;
-  strokeSheetRows.push(["3. Histórico Detallado Ciclo por Ciclo", "", "", "", "", "", "", ""]);
+  strokeSheetRows.push(["3. Histórico Detallado Ciclo por Ciclo", "", "", "", "", "", "", "", ""]);
   const sec3HeaderRow = strokeSheetRows.length;
-  strokeSheetRows.push(["Tramo #", "Sentido", "Ciclo #", "Tiempo por Ciclo (s)", "Frecuencia (braz/min)", "Piscina (m)", "Estilo", "Registro"]);
+  strokeSheetRows.push(["Tramo #", "Sentido", "Ciclo #", "Tiempo por Ciclo (s)", "Frecuencia (braz/min)", "Piscina (m)", "Estilo", "Método Desliz.", "Registro"]);
 
   const sec3DataStart = strokeSheetRows.length;
   let detailCount = 0;
   exportSegments.forEach(seg => {
+    const segSl = calcSegmentStrokeLength(seg, exportPoolLength, exportStyleKey);
+    const methodText = segSl.isDynamic ? "Dinámico (F. Plat.)" : "Base estilo";
     (seg.strokes || []).forEach((sec, idx) => {
       const val = Number(sec);
       const instSpm = val > 0 ? 60 / val : 0;
@@ -1167,29 +1307,30 @@ function exportSessionExcelTable(sessionId) {
         Number(instSpm.toFixed(1)),
         exportPoolLength,
         styleCfg.label,
+        methodText,
         `- ${idx + 1}: ${val.toFixed(2)} s`
       ]);
       detailCount++;
     });
   });
   if (detailCount === 0) {
-    strokeSheetRows.push(["-", "-", "-", 0, 0, exportPoolLength, styleCfg.label, "Sin brazadas registradas"]);
+    strokeSheetRows.push(["-", "-", "-", 0, 0, exportPoolLength, styleCfg.label, "-", "Sin brazadas registradas"]);
   }
   const sec3DataEnd = strokeSheetRows.length - 1;
 
   const strokeSheet = XLSX.utils.aoa_to_sheet(strokeSheetRows);
   strokeSheet["!merges"] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
-    { s: { r: 3, c: 0 }, e: { r: 3, c: 7 } },
-    { s: { r: sec2TitleRow, c: 0 }, e: { r: sec2TitleRow, c: 7 } },
-    { s: { r: sec3TitleRow, c: 0 }, e: { r: sec3TitleRow, c: 7 } }
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 8 } },
+    { s: { r: sec2TitleRow, c: 0 }, e: { r: sec2TitleRow, c: 8 } },
+    { s: { r: sec3TitleRow, c: 0 }, e: { r: sec3TitleRow, c: 8 } }
   ];
   strokeSheet["!cols"] = [
-    { wch: 22 }, { wch: 15 }, { wch: 14 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 24 }, { wch: 44 }
+    { wch: 20 }, { wch: 14 }, { wch: 13 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 42 }
   ];
 
-  for (let col = 0; col <= 7; col++) {
+  for (let col = 0; col <= 8; col++) {
     if (strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })].s = bannerTitleStyle;
     if (strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })].s = bannerSubStyle;
 
@@ -1216,13 +1357,13 @@ function exportSessionExcelTable(sessionId) {
     if (strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })].s = createHeaderStyle("0369A1");
     for (let row = sec2DataStart; row <= sec2DataEnd; row++) {
       const ref = XLSX.utils.encode_cell({ r: row, c: col });
-      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 7 ? "left" : "center");
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 8 ? "left" : "center");
     }
 
     if (strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })].s = createHeaderStyle("4F46E5");
     for (let row = sec3DataStart; row <= sec3DataEnd; row++) {
       const ref = XLSX.utils.encode_cell({ r: row, c: col });
-      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 2, col === 7 ? "left" : "center");
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 2, col === 8 ? "left" : "center");
     }
   }
 
@@ -1261,7 +1402,28 @@ async function pollSmartwatchLive() {
     const pad1Time = status.pad_time || "";
     const pad2Time = status.pad2_time || "";
 
-    // Cambio automático de tramo A -> B y B -> A según plataformas
+    const pad1ForceCurrent = pad1Live
+      ? Number(status.pad_live_force_n || 0)
+      : Number(status.pad_peak || 0);
+    const pad1ContactCurrent = pad1Live
+      ? Number(status.pad_live_contact_time || 0)
+      : Number(status.pad_contact_time || 0);
+
+    const pad2ForceCurrent = pad2Live
+      ? Number(status.pad2_live_force_n || 0)
+      : Number(status.pad2_peak || 0);
+    const pad2ContactCurrent = pad2Live
+      ? Number(status.pad2_live_contact_time || 0)
+      : Number(status.pad2_contact_time || 0);
+
+    if (pad1ForceCurrent > 0 && pad1ContactCurrent > 0) {
+      latestPad1Push = { forceN: pad1ForceCurrent, contactSec: pad1ContactCurrent };
+    }
+    if (pad2ForceCurrent > 0 && pad2ContactCurrent > 0) {
+      latestPad2Push = { forceN: pad2ForceCurrent, contactSec: pad2ContactCurrent };
+    }
+
+    // Cambio automático de tramo A -> B y B -> A según plataformas (capturando fuerza de despegue)
     if (!padStateInitialized) {
       prevPad1Live = pad1Live;
       prevPad2Live = pad2Live;
@@ -1271,11 +1433,21 @@ async function pollSmartwatchLive() {
     } else {
       const pad1Triggered = (pad1Live && !prevPad1Live) || (pad1Time && pad1Time !== lastSeenPad1Time);
       const pad2Triggered = (pad2Live && !prevPad2Live) || (pad2Time && pad2Time !== lastSeenPad2Time);
+      const pad1Released = !pad1Live && prevPad1Live;
+      const pad2Released = !pad2Live && prevPad2Live;
 
       if (pad2Triggered) {
-        handlePlatformTouchForStrokes("B");
+        handlePlatformTouchForStrokes("B", pad2ForceCurrent, pad2ContactCurrent);
       } else if (pad1Triggered) {
-        handlePlatformTouchForStrokes("A");
+        handlePlatformTouchForStrokes("A", pad1ForceCurrent, pad1ContactCurrent);
+      }
+
+      // Al despegar de la pared, asegura que el tramo nuevo tenga la fuerza pico y tiempo de contacto definitivos
+      if (pad1Released || pad1Live) {
+        attachPushForceToActiveSegment("A", pad1ForceCurrent, pad1ContactCurrent);
+      }
+      if (pad2Released || pad2Live) {
+        attachPushForceToActiveSegment("B", pad2ForceCurrent, pad2ContactCurrent);
       }
 
       prevPad1Live = pad1Live;
@@ -1856,7 +2028,9 @@ async function finishActivePoolSession() {
     strokes: [...seg.strokes],
     active: false,
     startedAt: seg.startedAt,
-    endedAt: seg.endedAt || Date.now()
+    endedAt: seg.endedAt || Date.now(),
+    pushForceN: Number(seg.pushForceN || 0),
+    pushContactSec: Number(seg.pushContactSec || 0)
   }));
 
   const response = await fetch("/api/session/stop", {
@@ -1942,9 +2116,9 @@ function updatePoolSessionUi() {
 
     // Respaldo automático de cambio de tramo con los contadores de sesión (Punto B y Punto A)
     if (padBCount > prevSessionPadBCount) {
-      handlePlatformTouchForStrokes("B");
+      handlePlatformTouchForStrokes("B", latestPad2Push.forceN, latestPad2Push.contactSec);
     } else if (laps > prevSessionLaps) {
-      handlePlatformTouchForStrokes("A");
+      handlePlatformTouchForStrokes("A", latestPad1Push.forceN, latestPad1Push.contactSec);
     }
     prevSessionPadBCount = padBCount;
     prevSessionLaps = laps;
