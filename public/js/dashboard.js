@@ -24,6 +24,7 @@ let liveArmBuffer = Array(LIVE_POINTS).fill(0);
 let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 
 const SWIMMER_MASS_KG = 70; // Masa de referencia del nadador (kg)
+const STROKE_SEGMENTS_STORAGE_KEY = "sw_stroke_segments_by_session";
 
 function calcTakeoffSpeed(forceN, contactSec) {
   if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
@@ -31,7 +32,7 @@ function calcTakeoffSpeed(forceN, contactSec) {
 }
 
 // =========================================================================
-// DETECTOR REAL DE BRAZADAS E HISTÓRICO PUNTO A PUNTO (A -> B y B -> A)
+// DETECTOR AUTOMÁTICO DE BRAZADAS PUNTO A PUNTO (A -> B y B -> A)
 // =========================================================================
 let strokeSegments = [
   { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
@@ -45,6 +46,49 @@ let prevPad2Live = false;
 let lastSeenPad1Time = "";
 let lastSeenPad2Time = "";
 let lastPadSwitchMs = 0;
+
+let prevSessionPadBCount = 0;
+let prevSessionLaps = 0;
+
+function loadStoredStrokeSegmentsMap() {
+  try {
+    return JSON.parse(localStorage.getItem(STROKE_SEGMENTS_STORAGE_KEY) || "{}");
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveStrokeSegmentsForSession(sessionId, segments) {
+  if (!sessionId || !Array.isArray(segments)) return;
+  try {
+    const map = loadStoredStrokeSegmentsMap();
+    map[sessionId] = segments.map(seg => ({
+      number: seg.number,
+      route: seg.route,
+      strokes: [...seg.strokes],
+      active: false,
+      startedAt: seg.startedAt,
+      endedAt: seg.endedAt || Date.now()
+    }));
+    localStorage.setItem(STROKE_SEGMENTS_STORAGE_KEY, JSON.stringify(map));
+  } catch (e) {
+    console.warn("[saveStrokeSegmentsForSession]", e);
+  }
+}
+
+function getStrokeSegmentsForExport(targetSession) {
+  if (targetSession && Array.isArray(targetSession.stroke_segments) && targetSession.stroke_segments.length > 0) {
+    return targetSession.stroke_segments;
+  }
+  if (targetSession && targetSession.id) {
+    const map = loadStoredStrokeSegmentsMap();
+    if (Array.isArray(map[targetSession.id]) && map[targetSession.id].length > 0) {
+      return map[targetSession.id];
+    }
+  }
+  const hasLiveStrokes = strokeSegments.some(seg => Array.isArray(seg.strokes) && seg.strokes.length > 0);
+  return hasLiveStrokes ? strokeSegments : [];
+}
 
 function getActiveStrokeSegment() {
   if (strokeSegments.length === 0) {
@@ -68,7 +112,7 @@ function advanceStrokeSegment(targetNextRoute) {
     endedAt: null
   });
 
-  // Reinicia fase para que el viraje en pared no genere una brazada falsa
+  // Reinicia fase para que el giro en pared no genere una brazada falsa
   strokePhaseState = null;
   strokeCycleStartMs = 0;
   renderStrokeHistory();
@@ -76,7 +120,7 @@ function advanceStrokeSegment(targetNextRoute) {
 
 function handlePlatformTouchForStrokes(platform) {
   const now = Date.now();
-  if (now - lastPadSwitchMs < 2500) return; // Anti-rebote de un mismo toque
+  if (now - lastPadSwitchMs < 2500) return; // Anti-rebote del mismo toque
 
   const current = getActiveStrokeSegment();
   if (platform === "B") {
@@ -92,20 +136,13 @@ function handlePlatformTouchForStrokes(platform) {
       lastPadSwitchMs = now;
       advanceStrokeSegment("A → B");
     } else if (current.strokes.length === 0) {
-      // Toque inicial de salida desde Punto A
+      // Toque de salida inicial desde Punto A
       current.startedAt = now;
       strokePhaseState = null;
       strokeCycleStartMs = 0;
       lastPadSwitchMs = now;
     }
   }
-}
-
-function switchStrokeSegmentManual() {
-  const current = getActiveStrokeSegment();
-  const nextRoute = current.route === "A → B" ? "B → A" : "A → B";
-  lastPadSwitchMs = Date.now();
-  advanceStrokeSegment(nextRoute);
 }
 
 function processStrokeCycleAngle(armCycle360) {
@@ -118,7 +155,7 @@ function processStrokeCycleAngle(armCycle360) {
       strokePhaseState = "WATER";
       strokeCycleStartMs = now;
     } else if (strokePhaseState === "AIR") {
-      // Completó un ciclo completo (AGUA -> AIRE -> AGUA)
+      // Completó un ciclo real (AGUA -> AIRE -> AGUA)
       const strokeSec = (now - strokeCycleStartMs) / 1000;
       if (strokeSec >= 0.4 && strokeSec <= 20.0) {
         const current = getActiveStrokeSegment();
@@ -138,8 +175,8 @@ function processStrokeCycleAngle(armCycle360) {
   }
 }
 
-function computeRouteStats(routeLabel) {
-  const segs = strokeSegments.filter(s => s.route === routeLabel && s.strokes.length > 0);
+function computeRouteStatsFromSegments(segments, routeLabel) {
+  const segs = segments.filter(s => s.route === routeLabel && Array.isArray(s.strokes) && s.strokes.length > 0);
   const all = segs.flatMap(s => s.strokes);
   const avgStrokesPerLeg = segs.length > 0 ? all.length / segs.length : 0;
   const avgTime = all.length > 0 ? all.reduce((a, b) => a + b, 0) / all.length : 0;
@@ -175,7 +212,7 @@ function renderStrokeHistory() {
   const listEl = document.getElementById("sw-stroke-history-list");
 
   if (badgeEl) {
-    badgeEl.textContent = `● Tramo #${activeSeg.number} en curso: ${activeSeg.route}`;
+    badgeEl.textContent = `● Tramo #${activeSeg.number} en curso: ${activeSeg.route} (Automático por Plataformas)`;
     badgeEl.className = activeSeg.route === "A → B"
       ? "bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-black"
       : "bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full text-[11px] font-black";
@@ -187,8 +224,8 @@ function renderStrokeHistory() {
   if (avgLegEl) avgLegEl.textContent = `Promedio por tramo: ${avgPerLeg.toFixed(1)} brazadas (${segsWithStrokes.length} tramos)`;
 
   // Promedios separados A -> B y B -> A
-  const ab = computeRouteStats("A → B");
-  const ba = computeRouteStats("B → A");
+  const ab = computeRouteStatsFromSegments(strokeSegments, "A → B");
+  const ba = computeRouteStatsFromSegments(strokeSegments, "B → A");
 
   const abStrokesEl = document.getElementById("sw-ab-strokes-avg");
   const abTimeEl = document.getElementById("sw-ab-time-avg");
@@ -535,6 +572,7 @@ function exportSessionExcelTable(sessionId) {
   const asymmetryPct = ((asymmetry / Math.max(1, targetSession.force_right.avg)) * 100).toFixed(1);
   const armAngle = targetSession.elbow_angle.phase_pull ?? targetSession.elbow_angle.avg;
 
+  // Hoja 1: Ficha Técnica
   const summarySheetRows = [
     ["SWiiTroom - Reporte Biomecánico y Cronométrico (Formato Tabla)", "", "", "", "", ""],
     [`Sistema IoT de Evaluación Técnica en Natación | ID Sesión: ${targetSession.id} | Fecha: ${targetSession.date}`, "", "", "", "", ""],
@@ -599,6 +637,7 @@ function exportSessionExcelTable(sessionId) {
     if (summarySheet[XLSX.utils.encode_cell({ r: 20, c: col })]) summarySheet[XLSX.utils.encode_cell({ r: 20, c: col })].s = createDataStyle(false, false, "left");
   }
 
+  // Hoja 2: Tabla General de Sesiones
   const masterHeaders = [
     "ID Sesión", "Atleta Evaluado", "Fecha", "Estilo Oficial", "Distancia (m)",
     "Tiempo Total (s)", "Parcial 50m (s)", "T. Vuelta (s)",
@@ -690,9 +729,142 @@ function exportSessionExcelTable(sessionId) {
     }
   }
 
+  // Hoja 3: Histórico de Brazadas Punto a Punto (A -> B y B -> A)
+  const exportSegments = getStrokeSegmentsForExport(targetSession);
+  const abStats = computeRouteStatsFromSegments(exportSegments, "A → B");
+  const baStats = computeRouteStatsFromSegments(exportSegments, "B → A");
+  const allExportStrokes = exportSegments.flatMap(s => s.strokes || []);
+  const legsWithData = exportSegments.filter(s => (s.strokes || []).length > 0);
+  const generalAvgTime = allExportStrokes.length > 0
+    ? allExportStrokes.reduce((a, b) => a + b, 0) / allExportStrokes.length
+    : 0;
+  const generalSpm = generalAvgTime > 0 ? 60 / generalAvgTime : 0;
+  const generalAvgPerLeg = legsWithData.length > 0
+    ? allExportStrokes.length / legsWithData.length
+    : 0;
+
+  const strokeSheetRows = [
+    ["SWiiTroom - Histórico de Brazadas Punto a Punto (A → B / B → A)", "", "", "", "", ""],
+    [`Atleta: ${targetSession.athlete} | ID Sesión: ${targetSession.id} | Estilo: ${targetSession.style} (${targetSession.distance})`, "", "", "", "", ""],
+    ["", "", "", "", "", ""],
+    ["1. Resumen Comparativo por Sentido (A → B vs. B → A)", "", "", "", "", ""],
+    ["Sentido / Resumen", "Tramos", "Total Brazadas", "Prom. Brazadas / Tramo", "Prom. Tiempo / Brazada (s)", "Frecuencia Media (braz/min)"],
+    ["Tramos A → B", abStats.legs, abStats.count, Number(abStats.avgStrokesPerLeg.toFixed(1)), Number(abStats.avgTime.toFixed(2)), Number(abStats.spm.toFixed(1))],
+    ["Tramos B → A", baStats.legs, baStats.count, Number(baStats.avgStrokesPerLeg.toFixed(1)), Number(baStats.avgTime.toFixed(2)), Number(baStats.spm.toFixed(1))],
+    ["PROMEDIO GENERAL", legsWithData.length, allExportStrokes.length, Number(generalAvgPerLeg.toFixed(1)), Number(generalAvgTime.toFixed(2)), Number(generalSpm.toFixed(1))],
+    ["", "", "", "", "", ""]
+  ];
+
+  const sec2TitleRow = strokeSheetRows.length;
+  strokeSheetRows.push(["2. Resumen por Tramo Registrado", "", "", "", "", ""]);
+  const sec2HeaderRow = strokeSheetRows.length;
+  strokeSheetRows.push(["Tramo #", "Sentido", "Total Brazadas", "Prom. Tiempo (s)", "Frecuencia (braz/min)", "Detalle de Brazadas"]);
+
+  const sec2DataStart = strokeSheetRows.length;
+  if (exportSegments.length === 0) {
+    strokeSheetRows.push(["-", "-", 0, 0, 0, "Sin brazadas registradas en esta sesión"]);
+  } else {
+    exportSegments.forEach(seg => {
+      const list = seg.strokes || [];
+      const count = list.length;
+      const avg = count > 0 ? list.reduce((a, b) => a + b, 0) / count : 0;
+      const spm = avg > 0 ? 60 / avg : 0;
+      const detailText = count > 0
+        ? list.map((sec, idx) => `${idx + 1}: ${Number(sec).toFixed(2)}s`).join(" | ")
+        : "Sin brazadas";
+      strokeSheetRows.push([
+        `Tramo #${seg.number}`,
+        seg.route,
+        count,
+        Number(avg.toFixed(2)),
+        Number(spm.toFixed(1)),
+        detailText
+      ]);
+    });
+  }
+  const sec2DataEnd = strokeSheetRows.length - 1;
+
+  strokeSheetRows.push(["", "", "", "", "", ""]);
+  const sec3TitleRow = strokeSheetRows.length;
+  strokeSheetRows.push(["3. Histórico Detallado Brazada por Brazada", "", "", "", "", ""]);
+  const sec3HeaderRow = strokeSheetRows.length;
+  strokeSheetRows.push(["Tramo #", "Sentido", "Brazada #", "Tiempo por Ciclo (s)", "Frecuencia (braz/min)", "Registro"]);
+
+  const sec3DataStart = strokeSheetRows.length;
+  let detailCount = 0;
+  exportSegments.forEach(seg => {
+    (seg.strokes || []).forEach((sec, idx) => {
+      const val = Number(sec);
+      const instSpm = val > 0 ? 60 / val : 0;
+      strokeSheetRows.push([
+        `Tramo #${seg.number}`,
+        seg.route,
+        idx + 1,
+        Number(val.toFixed(2)),
+        Number(instSpm.toFixed(1)),
+        `- ${idx + 1}: ${val.toFixed(2)} s`
+      ]);
+      detailCount++;
+    });
+  });
+  if (detailCount === 0) {
+    strokeSheetRows.push(["-", "-", "-", 0, 0, "Sin brazadas registradas"]);
+  }
+  const sec3DataEnd = strokeSheetRows.length - 1;
+
+  const strokeSheet = XLSX.utils.aoa_to_sheet(strokeSheetRows);
+  strokeSheet["!merges"] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 5 } },
+    { s: { r: sec2TitleRow, c: 0 }, e: { r: sec2TitleRow, c: 5 } },
+    { s: { r: sec3TitleRow, c: 0 }, e: { r: sec3TitleRow, c: 5 } }
+  ];
+  strokeSheet["!cols"] = [
+    { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 26 }, { wch: 46 }
+  ];
+
+  for (let col = 0; col <= 5; col++) {
+    if (strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 0, c: col })].s = bannerTitleStyle;
+    if (strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 1, c: col })].s = bannerSubStyle;
+
+    [3, sec2TitleRow, sec3TitleRow].forEach(rowIdx => {
+      const ref = XLSX.utils.encode_cell({ r: rowIdx, c: col });
+      if (strokeSheet[ref]) strokeSheet[ref].s = sectionTitleStyle;
+    });
+
+    if (strokeSheet[XLSX.utils.encode_cell({ r: 4, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: 4, c: col })].s = createHeaderStyle("059669");
+    for (let row = 5; row <= 6; row++) {
+      const ref = XLSX.utils.encode_cell({ r: row, c: col });
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 0 ? "left" : "center");
+    }
+    const genRef = XLSX.utils.encode_cell({ r: 7, c: col });
+    if (strokeSheet[genRef]) {
+      strokeSheet[genRef].s = {
+        font: { name: "Arial", sz: 10, bold: true, color: { rgb: "0F172A" } },
+        fill: { fgColor: { rgb: "E0F2FE" } },
+        alignment: { horizontal: col === 0 ? "left" : "center", vertical: "center" },
+        border: thinBorder
+      };
+    }
+
+    if (strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec2HeaderRow, c: col })].s = createHeaderStyle("0369A1");
+    for (let row = sec2DataStart; row <= sec2DataEnd; row++) {
+      const ref = XLSX.utils.encode_cell({ r: row, c: col });
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 0, col === 5 ? "left" : "center");
+    }
+
+    if (strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })]) strokeSheet[XLSX.utils.encode_cell({ r: sec3HeaderRow, c: col })].s = createHeaderStyle("4F46E5");
+    for (let row = sec3DataStart; row <= sec3DataEnd; row++) {
+      const ref = XLSX.utils.encode_cell({ r: row, c: col });
+      if (strokeSheet[ref]) strokeSheet[ref].s = createDataStyle(row % 2 === 0, col === 2, col === 5 ? "left" : "center");
+    }
+  }
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, summarySheet, "Reporte_Ficha_Tecnica");
   XLSX.utils.book_append_sheet(workbook, masterSheet, "Tabla_General_Sesiones");
+  XLSX.utils.book_append_sheet(workbook, strokeSheet, "Brazadas_Punto_a_Punto");
 
   XLSX.writeFile(workbook, `Tabla_SWiiTroom_${targetSession.id}_${targetSession.athlete.replace(/\s+/g, "_")}.xlsx`);
 }
@@ -724,7 +896,7 @@ async function pollSmartwatchLive() {
     const pad1Time = status.pad_time || "";
     const pad2Time = status.pad2_time || "";
 
-    // Sincronización inicial de marcas de tiempo para no disparar cambios de tramo con datos viejos
+    // Cambio automático de tramo A -> B y B -> A según plataformas
     if (!padStateInitialized) {
       prevPad1Live = pad1Live;
       prevPad2Live = pad2Live;
@@ -1295,6 +1467,8 @@ async function confirmAndStartPoolSession() {
   closeConfirmModal();
 
   if (data.status === "success") {
+    prevSessionPadBCount = 0;
+    prevSessionLaps = 0;
     resetStrokeHistory();
     await pollPoolSessionStatus();
   } else {
@@ -1303,12 +1477,25 @@ async function confirmAndStartPoolSession() {
 }
 
 async function finishActivePoolSession() {
+  const currentSegmentsSnapshot = strokeSegments.map(seg => ({
+    number: seg.number,
+    route: seg.route,
+    strokes: [...seg.strokes],
+    active: false,
+    startedAt: seg.startedAt,
+    endedAt: seg.endedAt || Date.now()
+  }));
+
   const response = await fetch("/api/session/stop", {
     method: "POST",
-    headers: buildJsonHeaders()
+    headers: buildJsonHeaders(),
+    body: JSON.stringify({ stroke_segments: currentSegmentsSnapshot })
   });
   const data = await response.json();
   if (data.status === "success") {
+    if (data.session && data.session.id) {
+      saveStrokeSegmentsForSession(data.session.id, currentSegmentsSnapshot);
+    }
     alert(`Sesión finalizada y guardada para ${data.session.athlete} (${data.session.style} - ${data.session.distance}) en ${data.session.time_sec} s.`);
     const sessionsRes = await fetch("/api/sessions");
     allSessions = await sessionsRes.json();
@@ -1361,8 +1548,18 @@ function updatePoolSessionUi() {
     const pad2SplitEl = document.getElementById("pad2-ab-split");
     const pad2AbMetaEl = document.getElementById("pad2-ab-meta");
     const padBCount = Number(poolSessionState.pad_b_count || 0);
+    const laps = Number(poolSessionState.laps || 0);
     const lastAbSplit = Number(poolSessionState.last_ab_split || 0);
     const liveAbSpeed = Number(poolSessionState.live_ab_speed_ms || 0);
+
+    // Respaldo automático de cambio de tramo con los contadores de sesión (Punto B y Punto A)
+    if (padBCount > prevSessionPadBCount) {
+      handlePlatformTouchForStrokes("B");
+    } else if (laps > prevSessionLaps) {
+      handlePlatformTouchForStrokes("A");
+    }
+    prevSessionPadBCount = padBCount;
+    prevSessionLaps = laps;
 
     if (pad2SplitEl) pad2SplitEl.textContent = `${lastAbSplit.toFixed(3)} s`;
     if (pad2AbMetaEl) {
@@ -1371,6 +1568,8 @@ function updatePoolSessionUi() {
         : "En curso: esperando toque en Punto B";
     }
   } else {
+    prevSessionPadBCount = 0;
+    prevSessionLaps = 0;
     dotEl.className = "w-3.5 h-3.5 rounded-full bg-amber-400";
     statusTextEl.textContent = "⚪ Sin sesión activa en piscina (Esperando inicio del Coach)";
     metaTextEl.textContent = "--";
