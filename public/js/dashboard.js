@@ -33,14 +33,28 @@ function calcTakeoffSpeed(forceN, contactSec) {
 
 // =========================================================================
 // DETECTOR AUTOMÁTICO DE BRAZADAS PUNTO A PUNTO (A -> B y B -> A)
+// Dual: Giro completo 360° (con interpolación) + Oscilación (codo doblado)
 // =========================================================================
 let strokeSegments = [
   { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
 ];
-let strokePhaseState = null;   // null | "FRONT" | "BACK"
-let strokeAnchorPhase = null;  // Zona inicial de referencia para contar desde la 1ª brazada
-let strokeCycleStartMs = 0;
-let lastAnchorExitMs = 0;
+
+let prevRawAngle = null;
+let lastAngleChangeMs = 0;
+let lastMotionMs = 0;
+let lastDelta = 0;
+
+let unwrappedAngle = 0;
+let inMotion = false;
+let cycleStartMs = 0;
+let rotAccum = 0;
+
+let oscStage = "IDLE"; // "IDLE" | "OUTBOUND" | "RETURN"
+let oscDir = 0;        // +1 o -1
+let oscStartDeg = 0;
+let oscPeakDeg = 0;
+let oscReturnDeg = 0;
+let oscReturnMs = 0;
 
 let padStateInitialized = false;
 let prevPad1Live = false;
@@ -51,6 +65,31 @@ let lastPadSwitchMs = 0;
 
 let prevSessionPadBCount = 0;
 let prevSessionLaps = 0;
+
+function shortestAngleDelta(prevDeg, currDeg) {
+  return ((currDeg - prevDeg + 540) % 360) - 180;
+}
+
+function resetStrokeDetectorState() {
+  inMotion = false;
+  cycleStartMs = 0;
+  rotAccum = 0;
+  lastDelta = 0;
+  oscStage = "IDLE";
+  oscDir = 0;
+  oscStartDeg = unwrappedAngle;
+  oscPeakDeg = unwrappedAngle;
+  oscReturnDeg = unwrappedAngle;
+  oscReturnMs = 0;
+}
+
+function recordDetectedStroke(durationSec) {
+  if (durationSec >= 0.40 && durationSec <= 5.50) {
+    const current = getActiveStrokeSegment();
+    current.strokes.push(Number(durationSec.toFixed(2)));
+    renderStrokeHistory();
+  }
+}
 
 function loadStoredStrokeSegmentsMap() {
   try {
@@ -114,11 +153,8 @@ function advanceStrokeSegment(targetNextRoute) {
     endedAt: null
   });
 
-  // Reinicia fase para que el giro en pared no genere una brazada falsa
-  strokePhaseState = null;
-  strokeAnchorPhase = null;
-  strokeCycleStartMs = 0;
-  lastAnchorExitMs = 0;
+  // Reinicia el detector para que el viraje en pared no cuente como brazada
+  resetStrokeDetectorState();
   renderStrokeHistory();
 }
 
@@ -133,6 +169,7 @@ function handlePlatformTouchForStrokes(platform) {
       advanceStrokeSegment("B → A");
     } else if (current.strokes.length === 0) {
       current.startedAt = now;
+      resetStrokeDetectorState();
       lastPadSwitchMs = now;
     }
   } else if (platform === "A") {
@@ -140,12 +177,8 @@ function handlePlatformTouchForStrokes(platform) {
       lastPadSwitchMs = now;
       advanceStrokeSegment("A → B");
     } else if (current.strokes.length === 0) {
-      // Toque de salida inicial desde Punto A
       current.startedAt = now;
-      strokePhaseState = null;
-      strokeAnchorPhase = null;
-      strokeCycleStartMs = 0;
-      lastAnchorExitMs = 0;
+      resetStrokeDetectorState();
       lastPadSwitchMs = now;
     }
   }
@@ -153,54 +186,151 @@ function handlePlatformTouchForStrokes(platform) {
 
 function processStrokeCycleAngle(armCycle360) {
   const now = Date.now();
-  const rad = (armCycle360 * Math.PI) / 180;
-  const vx = Math.cos(rad); // +1 adelante (0° Entrada), -1 atrás (180° Empuje)
 
-  // Detecta el ciclo real adelante <-> atrás incluso con codo doblado (sin exigir 270°)
-  let detectedZone = null;
-  if (vx >= 0.35) {
-    detectedZone = "FRONT";
-  } else if (vx <= -0.25) {
-    detectedZone = "BACK";
-  }
-  if (!detectedZone) return;
-
-  if (strokePhaseState === null) {
-    strokePhaseState = detectedZone;
-    strokeAnchorPhase = detectedZone;
-    strokeCycleStartMs = now;
-    lastAnchorExitMs = now;
+  if (prevRawAngle === null) {
+    prevRawAngle = armCycle360;
+    lastAngleChangeMs = now;
+    lastMotionMs = now;
+    unwrappedAngle = armCycle360;
+    resetStrokeDetectorState();
     return;
   }
 
-  // Mientras permanezca en la zona de inicio, guarda el último instante antes de arrancar
-  if (detectedZone === strokePhaseState) {
-    if (detectedZone === strokeAnchorPhase) {
-      lastAnchorExitMs = now;
+  let delta = shortestAngleDelta(prevRawAngle, armCycle360);
+
+  // Recupera salto rápido (>180° en 1 paquete) si ya venía girando rápido en el mismo sentido
+  if (
+    inMotion &&
+    Math.abs(rotAccum) >= 120 &&
+    Math.abs(lastDelta) >= 60 &&
+    Math.abs(delta) >= 110 &&
+    Math.sign(delta) !== Math.sign(rotAccum)
+  ) {
+    delta += Math.sign(rotAccum) * 360;
+  }
+
+  // Sin cambio real de ángulo (reposo o mismo paquete repetido): controla pausas
+  if (Math.abs(delta) < 5) {
+    if (inMotion) {
+      const idleMs = now - lastMotionMs;
+      // Si terminó el regreso de una brazada con codo doblado y se detuvo, registra esa última brazada
+      if (oscStage === "RETURN" && idleMs >= 550) {
+        const returnAmp = Math.abs(oscPeakDeg - oscReturnDeg);
+        if (returnAmp >= 65 && oscReturnMs > cycleStartMs) {
+          recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
+        }
+        resetStrokeDetectorState();
+      } else if (idleMs >= 1400) {
+        // Pausa real: limpia el cronómetro para no sumar tiempo quieto al siguiente giro
+        resetStrokeDetectorState();
+      }
     }
     return;
   }
 
-  // Cambio de zona (FRONT -> BACK o BACK -> FRONT)
-  strokePhaseState = detectedZone;
+  const prevChangeMs = lastAngleChangeMs;
+  const dtMs = Math.max(1, now - prevChangeMs);
+  prevRawAngle = armCycle360;
+  lastAngleChangeMs = now;
+  lastMotionMs = now;
+  unwrappedAngle += delta;
 
-  if (detectedZone !== strokeAnchorPhase) {
-    // Si estuvo pausado en la pared > 3.5s antes de iniciar la brazada, reancla el inicio real
-    if ((now - strokeCycleStartMs) > 3500 && lastAnchorExitMs > strokeCycleStartMs) {
-      strokeCycleStartMs = lastAnchorExitMs;
-    }
+  if (!inMotion) {
+    inMotion = true;
+    cycleStartMs = Math.max(now - 150, prevChangeMs);
+    rotAccum = 0;
+    oscStage = "OUTBOUND";
+    oscDir = Math.sign(delta);
+    oscStartDeg = unwrappedAngle - delta;
+    oscPeakDeg = unwrappedAngle;
+    oscReturnDeg = unwrappedAngle;
+    oscReturnMs = now;
+  }
+
+  const prevRotAccum = rotAccum;
+  rotAccum += delta;
+  lastDelta = delta;
+
+  // 1) MODO GIRO COMPLETO (360° continuos, ej. giro en su eje o brazada circular)
+  if (Math.abs(rotAccum) >= 360) {
+    const dirSign = Math.sign(rotAccum);
+    const target = dirSign * 360;
+    const step = rotAccum - prevRotAccum;
+    let frac = step !== 0 ? (target - prevRotAccum) / step : 1;
+    frac = Math.max(0, Math.min(1, frac));
+    const crossMs = prevChangeMs + frac * dtMs;
+
+    recordDetectedStroke((crossMs - cycleStartMs) / 1000);
+
+    // Conserva el excedente del ángulo y continúa desde el instante exacto del cruce
+    rotAccum -= target;
+    cycleStartMs = crossMs;
+    oscStage = "OUTBOUND";
+    oscDir = dirSign;
+    oscStartDeg = unwrappedAngle - rotAccum;
+    oscPeakDeg = unwrappedAngle;
+    oscReturnDeg = unwrappedAngle;
+    oscReturnMs = now;
     return;
   }
 
-  // Regresó a la zona de referencia: completó 1 ciclo real (ida + vuelta)
-  const strokeSec = (now - strokeCycleStartMs) / 1000;
-  if (strokeSec >= 0.45 && strokeSec <= 6.0) {
-    const current = getActiveStrokeSegment();
-    current.strokes.push(Number(strokeSec.toFixed(2)));
-    renderStrokeHistory();
+  // 2) MODO OSCILACIÓN (brazada real con codo doblado: ida >= 65° y vuelta >= 65°)
+  if (oscStage === "OUTBOUND") {
+    if (oscDir > 0) {
+      if (unwrappedAngle > oscPeakDeg) {
+        oscPeakDeg = unwrappedAngle;
+      } else if ((oscPeakDeg - oscStartDeg) >= 65 && (oscPeakDeg - unwrappedAngle) >= 20) {
+        oscStage = "RETURN";
+        oscReturnDeg = unwrappedAngle;
+        oscReturnMs = now;
+      } else if ((oscPeakDeg - oscStartDeg) < 65 && unwrappedAngle < (oscStartDeg - 15)) {
+        // Pequeño amague inicial en sentido contrario: reorienta sin perder el ciclo
+        oscDir = -1;
+        oscStartDeg = oscPeakDeg;
+        oscPeakDeg = unwrappedAngle;
+        cycleStartMs = Math.max(now - 150, prevChangeMs);
+      }
+    } else {
+      if (unwrappedAngle < oscPeakDeg) {
+        oscPeakDeg = unwrappedAngle;
+      } else if ((oscStartDeg - oscPeakDeg) >= 65 && (unwrappedAngle - oscPeakDeg) >= 20) {
+        oscStage = "RETURN";
+        oscReturnDeg = unwrappedAngle;
+        oscReturnMs = now;
+      } else if ((oscStartDeg - oscPeakDeg) < 65 && unwrappedAngle > (oscStartDeg + 15)) {
+        oscDir = 1;
+        oscStartDeg = oscPeakDeg;
+        oscPeakDeg = unwrappedAngle;
+        cycleStartMs = Math.max(now - 150, prevChangeMs);
+      }
+    }
+  } else if (oscStage === "RETURN") {
+    if (oscDir > 0) {
+      if (unwrappedAngle < oscReturnDeg) {
+        oscReturnDeg = unwrappedAngle;
+        oscReturnMs = now;
+      } else if ((oscPeakDeg - oscReturnDeg) >= 65 && (unwrappedAngle - oscReturnDeg) >= 20) {
+        recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
+        cycleStartMs = oscReturnMs;
+        rotAccum = unwrappedAngle - oscReturnDeg;
+        oscStage = "OUTBOUND";
+        oscStartDeg = oscReturnDeg;
+        oscPeakDeg = unwrappedAngle;
+      }
+    } else {
+      if (unwrappedAngle > oscReturnDeg) {
+        oscReturnDeg = unwrappedAngle;
+        oscReturnMs = now;
+      } else if ((oscReturnDeg - oscPeakDeg) >= 65 && (oscReturnDeg - unwrappedAngle) >= 20) {
+        recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
+        cycleStartMs = oscReturnMs;
+        rotAccum = unwrappedAngle - oscReturnDeg;
+        oscStage = "OUTBOUND";
+        oscStartDeg = oscReturnDeg;
+        oscPeakDeg = unwrappedAngle;
+      }
+    }
   }
-  strokeCycleStartMs = now;
-  lastAnchorExitMs = now;
 }
 
 function computeRouteStatsFromSegments(segments, routeLabel) {
@@ -311,10 +441,7 @@ function resetStrokeHistory() {
   strokeSegments = [
     { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
   ];
-  strokePhaseState = null;
-  strokeAnchorPhase = null;
-  strokeCycleStartMs = 0;
-  lastAnchorExitMs = 0;
+  resetStrokeDetectorState();
   lastPadSwitchMs = 0;
   renderStrokeHistory();
 }
@@ -1056,10 +1183,10 @@ async function pollSmartwatchLive() {
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
 
-      // Conteo real de brazadas por vaivén Adelante <-> Atrás (compatible con codo doblado)
+      // Conteo real de brazadas (giro 360° + oscilación con codo doblado)
       processStrokeCycleAngle(armCycle360);
 
-      // Mostrar frecuencia real calculada (nunca valor de ejemplo)
+      // Mostrar frecuencia real calculada
       const realSpm = getRealGlobalStrokeSpm();
       if (spmEl) {
         spmEl.textContent = `${realSpm.toFixed(1)} braz/min`;
