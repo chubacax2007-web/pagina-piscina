@@ -157,38 +157,69 @@
       </div>
     </div>
 
-    <!-- Frecuencia de Brazado, Promedio e Histórico -->
+    <!-- Frecuencia de Brazado, Promedio e Histórico Punto a Punto (A -> B y B -> A) -->
     <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-4 border border-slate-200">
       <div class="flex flex-wrap justify-between items-center gap-2">
-        <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
-          <i data-lucide="repeat" class="w-4 h-4 text-emerald-600"></i> Frecuencia de Brazado e Histórico por Brazada
-        </h3>
-        <button onclick="resetStrokeHistory()" class="bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 px-3 py-1 rounded-lg text-[11px] font-bold">
-          Reiniciar Histórico
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
+            <i data-lucide="repeat" class="w-4 h-4 text-emerald-600"></i> Frecuencia de Brazado e Histórico Punto a Punto (A → B / B → A)
+          </h3>
+          <span id="sw-active-segment-badge" class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-black">
+            ● Tramo #1 en curso: A → B
+          </span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="switchStrokeSegmentManual()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded-lg text-[11px] font-bold">
+            Cambiar Tramo (A ↔ B)
+          </button>
+          <button onclick="resetStrokeHistory()" class="bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 px-3 py-1 rounded-lg text-[11px] font-bold">
+            Reiniciar Histórico
+          </button>
+        </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-        <div class="md:col-span-5 grid grid-cols-1 sm:grid-cols-3 md:grid-cols-1 gap-3">
-          <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Frecuencia de Brazado</div>
-            <div class="text-2xl font-black text-emerald-600 mt-0.5" id="sw-freq-spm">0.0 braz/min</div>
-          </div>
-          <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Promedio por Brazada</div>
-            <div class="text-2xl font-black text-indigo-600 mt-0.5" id="sw-stroke-avg-sec">0.00 s</div>
-          </div>
-          <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Brazadas Registradas</div>
-            <div class="text-xl font-black text-slate-800 mt-0.5" id="sw-stroke-count">0</div>
+      <!-- Resumen General Real -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Frecuencia Media General</div>
+          <div class="text-2xl font-black text-emerald-600 mt-0.5" id="sw-freq-spm">0.0 braz/min</div>
+        </div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Promedio por Brazada</div>
+          <div class="text-2xl font-black text-indigo-600 mt-0.5" id="sw-stroke-avg-sec">0.00 s</div>
+        </div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Brazadas Registradas</div>
+          <div class="text-2xl font-black text-slate-800 mt-0.5" id="sw-stroke-count">0</div>
+          <div class="text-[10px] font-semibold text-slate-500 mt-0.5" id="sw-stroke-avg-per-leg">Promedio por tramo: 0.0 brazadas</div>
+        </div>
+      </div>
+
+      <!-- Promedios Comparativos A -> B vs B -> A -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200 space-y-1">
+          <div class="text-[10px] font-black uppercase text-emerald-900">Promedio Tramos A → B</div>
+          <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+            <span class="font-bold text-slate-700">Brazadas/tramo: <strong id="sw-ab-strokes-avg" class="text-emerald-700">0.0</strong></span>
+            <span class="font-bold text-slate-700">Prom./brazada: <strong id="sw-ab-time-avg" class="text-indigo-700">0.00 s</strong></span>
+            <span class="font-bold text-slate-700">Frec.: <strong id="sw-ab-spm" class="text-emerald-700">0.0 braz/min</strong></span>
           </div>
         </div>
-
-        <div class="md:col-span-7 bg-white p-4 rounded-xl border border-slate-200 flex flex-col">
-          <div class="text-[10px] font-extrabold uppercase text-slate-500 mb-2">Histórico de Brazadas (tiempo por ciclo)</div>
-          <div id="sw-stroke-history-list" class="font-mono text-xs text-slate-700 space-y-1 max-h-48 overflow-y-auto pr-1">
-            <div class="text-slate-400 italic">Sin brazadas registradas aún...</div>
+        <div class="bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200 space-y-1">
+          <div class="text-[10px] font-black uppercase text-indigo-900">Promedio Tramos B → A</div>
+          <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+            <span class="font-bold text-slate-700">Brazadas/tramo: <strong id="sw-ba-strokes-avg" class="text-indigo-700">0.0</strong></span>
+            <span class="font-bold text-slate-700">Prom./brazada: <strong id="sw-ba-time-avg" class="text-indigo-700">0.00 s</strong></span>
+            <span class="font-bold text-slate-700">Frec.: <strong id="sw-ba-spm" class="text-indigo-700">0.0 braz/min</strong></span>
           </div>
+        </div>
+      </div>
+
+      <!-- Histórico Detallado por Tramo -->
+      <div class="bg-white p-4 rounded-xl border border-slate-200">
+        <div class="text-[10px] font-extrabold uppercase text-slate-500 mb-2">Histórico Detallado por Tramo (A → B y B → A)</div>
+        <div id="sw-stroke-history-list" class="space-y-3 max-h-64 overflow-y-auto pr-1">
+          <div class="text-xs text-slate-400 italic">Sin brazadas registradas aún...</div>
         </div>
       </div>
     </div>
