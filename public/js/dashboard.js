@@ -26,6 +26,12 @@ let liveWristBuffer = Array(LIVE_POINTS).fill(0);
 const SWIMMER_MASS_KG = 70; // Masa de referencia del nadador (kg)
 const STROKE_SEGMENTS_STORAGE_KEY = "sw_stroke_segments_by_session";
 
+// Umbrales del detector de brazadas (adaptado también a brazadas cortas <= 60°)
+const STROKE_MIN_AMP_DEG = 35;    // Recorrido mínimo por sentido para validar una brazada corta (35° - 60°+)
+const STROKE_REVERSAL_DEG = 12;   // Cambio mínimo en sentido contrario para confirmar retorno
+const STROKE_NOISE_DELTA_DEG = 3; // Ruido mínimo ignorado entre lecturas
+const STROKE_FEINT_DEG = 10;      // Amague inicial pequeño antes de arrancar
+
 function calcTakeoffSpeed(forceN, contactSec) {
   if (!forceN || !contactSec || forceN <= 0 || contactSec <= 0) return 0;
   return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
@@ -33,7 +39,7 @@ function calcTakeoffSpeed(forceN, contactSec) {
 
 // =========================================================================
 // DETECTOR AUTOMÁTICO DE BRAZADAS PUNTO A PUNTO (A -> B y B -> A)
-// Dual: Giro completo 360° (con interpolación) + Oscilación (codo doblado)
+// Dual: Giro completo 360° (con interpolación) + Oscilación corta (35° - 60°+)
 // =========================================================================
 let strokeSegments = [
   { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
@@ -210,13 +216,13 @@ function processStrokeCycleAngle(armCycle360) {
   }
 
   // Sin cambio real de ángulo (reposo o mismo paquete repetido): controla pausas
-  if (Math.abs(delta) < 5) {
+  if (Math.abs(delta) < STROKE_NOISE_DELTA_DEG) {
     if (inMotion) {
       const idleMs = now - lastMotionMs;
-      // Si terminó el regreso de una brazada con codo doblado y se detuvo, registra esa última brazada
+      // Si terminó el regreso de una brazada corta/doblada y se detuvo, registra esa última brazada
       if (oscStage === "RETURN" && idleMs >= 550) {
         const returnAmp = Math.abs(oscPeakDeg - oscReturnDeg);
-        if (returnAmp >= 65 && oscReturnMs > cycleStartMs) {
+        if (returnAmp >= STROKE_MIN_AMP_DEG && oscReturnMs > cycleStartMs) {
           recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
         }
         resetStrokeDetectorState();
@@ -274,16 +280,16 @@ function processStrokeCycleAngle(armCycle360) {
     return;
   }
 
-  // 2) MODO OSCILACIÓN (brazada real con codo doblado: ida >= 65° y vuelta >= 65°)
+  // 2) MODO OSCILACIÓN (brazada con codo doblado o estilos cortos <= 60°: ida >= 35° y vuelta >= 35°)
   if (oscStage === "OUTBOUND") {
     if (oscDir > 0) {
       if (unwrappedAngle > oscPeakDeg) {
         oscPeakDeg = unwrappedAngle;
-      } else if ((oscPeakDeg - oscStartDeg) >= 65 && (oscPeakDeg - unwrappedAngle) >= 20) {
+      } else if ((oscPeakDeg - oscStartDeg) >= STROKE_MIN_AMP_DEG && (oscPeakDeg - unwrappedAngle) >= STROKE_REVERSAL_DEG) {
         oscStage = "RETURN";
         oscReturnDeg = unwrappedAngle;
         oscReturnMs = now;
-      } else if ((oscPeakDeg - oscStartDeg) < 65 && unwrappedAngle < (oscStartDeg - 15)) {
+      } else if ((oscPeakDeg - oscStartDeg) < STROKE_MIN_AMP_DEG && unwrappedAngle < (oscStartDeg - STROKE_FEINT_DEG)) {
         // Pequeño amague inicial en sentido contrario: reorienta sin perder el ciclo
         oscDir = -1;
         oscStartDeg = oscPeakDeg;
@@ -293,11 +299,11 @@ function processStrokeCycleAngle(armCycle360) {
     } else {
       if (unwrappedAngle < oscPeakDeg) {
         oscPeakDeg = unwrappedAngle;
-      } else if ((oscStartDeg - oscPeakDeg) >= 65 && (unwrappedAngle - oscPeakDeg) >= 20) {
+      } else if ((oscStartDeg - oscPeakDeg) >= STROKE_MIN_AMP_DEG && (unwrappedAngle - oscPeakDeg) >= STROKE_REVERSAL_DEG) {
         oscStage = "RETURN";
         oscReturnDeg = unwrappedAngle;
         oscReturnMs = now;
-      } else if ((oscStartDeg - oscPeakDeg) < 65 && unwrappedAngle > (oscStartDeg + 15)) {
+      } else if ((oscStartDeg - oscPeakDeg) < STROKE_MIN_AMP_DEG && unwrappedAngle > (oscStartDeg + STROKE_FEINT_DEG)) {
         oscDir = 1;
         oscStartDeg = oscPeakDeg;
         oscPeakDeg = unwrappedAngle;
@@ -309,24 +315,32 @@ function processStrokeCycleAngle(armCycle360) {
       if (unwrappedAngle < oscReturnDeg) {
         oscReturnDeg = unwrappedAngle;
         oscReturnMs = now;
-      } else if ((oscPeakDeg - oscReturnDeg) >= 65 && (unwrappedAngle - oscReturnDeg) >= 20) {
+      } else if ((oscPeakDeg - oscReturnDeg) >= STROKE_MIN_AMP_DEG && (unwrappedAngle - oscReturnDeg) >= STROKE_REVERSAL_DEG) {
         recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
         cycleStartMs = oscReturnMs;
         rotAccum = unwrappedAngle - oscReturnDeg;
         oscStage = "OUTBOUND";
         oscStartDeg = oscReturnDeg;
         oscPeakDeg = unwrappedAngle;
+      } else if (unwrappedAngle > oscPeakDeg) {
+        // Solo fue una ligera vacilación en la ida (< 35°): continúa acumulando la ida
+        oscStage = "OUTBOUND";
+        oscPeakDeg = unwrappedAngle;
       }
     } else {
       if (unwrappedAngle > oscReturnDeg) {
         oscReturnDeg = unwrappedAngle;
         oscReturnMs = now;
-      } else if ((oscReturnDeg - oscPeakDeg) >= 65 && (oscReturnDeg - unwrappedAngle) >= 20) {
+      } else if ((oscReturnDeg - oscPeakDeg) >= STROKE_MIN_AMP_DEG && (oscReturnDeg - unwrappedAngle) >= STROKE_REVERSAL_DEG) {
         recordDetectedStroke((oscReturnMs - cycleStartMs) / 1000);
         cycleStartMs = oscReturnMs;
         rotAccum = unwrappedAngle - oscReturnDeg;
         oscStage = "OUTBOUND";
         oscStartDeg = oscReturnDeg;
+        oscPeakDeg = unwrappedAngle;
+      } else if (unwrappedAngle < oscPeakDeg) {
+        // Solo fue una ligera vacilación en la ida (< 35°): continúa acumulando la ida
+        oscStage = "OUTBOUND";
         oscPeakDeg = unwrappedAngle;
       }
     }
@@ -1183,7 +1197,7 @@ async function pollSmartwatchLive() {
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
 
-      // Conteo real de brazadas (giro 360° + oscilación con codo doblado)
+      // Conteo real de brazadas (giro 360° + oscilación corta 35° - 60°+)
       processStrokeCycleAngle(armCycle360);
 
       // Mostrar frecuencia real calculada
