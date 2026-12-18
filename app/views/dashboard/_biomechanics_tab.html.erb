@@ -17,6 +17,17 @@
             <option value="100">100 m</option>
           </select>
         </div>
+        <div class="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full">
+          <i data-lucide="waves" class="w-3.5 h-3.5 text-indigo-700"></i>
+          <span class="text-xs font-extrabold text-indigo-900">Estilo:</span>
+          <select id="stroke-style-select" onchange="changeStrokeStyle(this.value)" class="bg-transparent text-xs font-black text-indigo-700 focus:outline-none cursor-pointer">
+            <option value="Libre">Libre (Crol)</option>
+            <option value="Espalda">Espalda</option>
+            <option value="Pecho">Pecho (Braza)</option>
+            <option value="Mariposa">Mariposa</option>
+            <option value="Combinado">Combinado</option>
+          </select>
+        </div>
         <span id="smartwatch-badge-live" class="bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full text-xs font-bold">● MPU-9250 9-Axis &amp; Plataforma Activos</span>
         <button onclick="exportSessionPdf()" class="bg-rose-600 hover:bg-rose-700 text-white font-black px-3 py-1 rounded-full text-xs flex items-center gap-1">
           <i data-lucide="file-down" class="w-3.5 h-3.5"></i> PDF
@@ -166,15 +177,15 @@
       </div>
     </div>
 
-    <!-- Frecuencia de Brazado, Promedio e Histórico Punto a Punto (A -> B y B -> A) -->
+    <!-- Frecuencia de Brazado, Longitud Referencial e Histórico Punto a Punto (A -> B y B -> A) -->
     <div class="clean-card p-5 rounded-2xl bg-slate-50/70 space-y-4 border border-slate-200">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
-            <i data-lucide="repeat" class="w-4 h-4 text-emerald-600"></i> Frecuencia de Brazado e Histórico Punto a Punto (A → B / B → A)
+            <i data-lucide="repeat" class="w-4 h-4 text-emerald-600"></i> Frecuencia, Longitud Referencial e Histórico Punto a Punto (A → B / B → A)
           </h3>
           <span id="sw-active-segment-badge" class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-black">
-            ● Tramo #1 en curso: A → B (Piscina 25 m)
+            ● Tramo #1 en curso: A → B (25 m • Libre)
           </span>
         </div>
         <button onclick="resetStrokeHistory()" class="bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 px-3 py-1 rounded-lg text-[11px] font-bold">
@@ -182,8 +193,8 @@
         </button>
       </div>
 
-      <!-- Resumen General Real -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <!-- Resumen General Real (4 Tarjetas) -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="bg-white p-3.5 rounded-xl border border-slate-200">
           <div class="text-[10px] font-bold uppercase text-slate-400">Frecuencia Media General</div>
           <div class="text-2xl font-black text-emerald-600 mt-0.5" id="sw-freq-spm">0.0 braz/min</div>
@@ -195,7 +206,21 @@
         <div class="bg-white p-3.5 rounded-xl border border-slate-200">
           <div class="text-[10px] font-bold uppercase text-slate-400">Brazadas Registradas</div>
           <div class="text-2xl font-black text-slate-800 mt-0.5" id="sw-stroke-count">0</div>
-          <div class="text-[10px] font-semibold text-slate-500 mt-0.5" id="sw-stroke-avg-per-leg">Promedio por tramo: 0.0 brazadas</div>
+          <div class="text-[10px] font-semibold text-slate-500 mt-0.5" id="sw-stroke-avg-per-leg">Prom./tramo: 0.0 ciclos</div>
+        </div>
+        <div class="bg-sky-50/70 p-3.5 rounded-xl border border-sky-200 relative">
+          <div class="flex justify-between items-center">
+            <span class="text-[10px] font-extrabold uppercase text-sky-900">Long. Brazada (Referencial)</span>
+            <div class="relative tooltip-trigger cursor-pointer">
+              <span class="w-4 h-4 rounded-full bg-sky-200 text-sky-900 flex items-center justify-center text-[10px] font-black">?</span>
+              <div class="tooltip-box absolute right-0 top-6 w-72 bg-slate-900 text-white p-3 rounded-xl text-[11px] z-50 shadow-xl">
+                <strong>Cálculo Referencial:</strong> (Longitud Piscina − Deslizamiento subacuático según estilo) ÷ Ciclos del tramo. En Libre/Espalda 1 ciclo = 2 brazadas simples; en Pecho/Mariposa 1 ciclo = 1 brazada. Se consolida al completar el tramo.
+              </div>
+            </div>
+          </div>
+          <div class="text-2xl font-black text-sky-700 mt-0.5" id="sw-stroke-length-ref">0.00 m/ciclo</div>
+          <div class="text-[10px] font-semibold text-slate-600 mt-0.5" id="sw-stroke-length-meta">Efectiva: 20.0 m (25 m - 5.0 m desliz.)</div>
+          <div class="text-[10px] font-bold text-sky-700 mt-0.5" id="sw-stroke-length-range">Ref. Libre (Crol): 1.80 - 2.40 m/ciclo</div>
         </div>
       </div>
 
@@ -204,19 +229,19 @@
         <div class="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200 space-y-1">
           <div class="text-[10px] font-black uppercase text-emerald-900">Promedio Tramos A → B</div>
           <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-            <span class="font-bold text-slate-700">Braz/tramo: <strong id="sw-ab-strokes-avg" class="text-emerald-700">0.0</strong></span>
+            <span class="font-bold text-slate-700">Ciclos/tramo: <strong id="sw-ab-strokes-avg" class="text-emerald-700">0.0</strong></span>
             <span class="font-bold text-slate-700">Prom.: <strong id="sw-ab-time-avg" class="text-indigo-700">0.00 s</strong></span>
             <span class="font-bold text-slate-700">Frec.: <strong id="sw-ab-spm" class="text-emerald-700">0.0 braz/min</strong></span>
-            <span class="font-bold text-slate-700">Long.: <strong id="sw-ab-stroke-len" class="text-sky-700">0.00 m/braz</strong></span>
+            <span class="font-bold text-slate-700">Long. Ref.: <strong id="sw-ab-stroke-len" class="text-sky-700">0.00 m/ciclo</strong></span>
           </div>
         </div>
         <div class="bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200 space-y-1">
           <div class="text-[10px] font-black uppercase text-indigo-900">Promedio Tramos B → A</div>
           <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-            <span class="font-bold text-slate-700">Braz/tramo: <strong id="sw-ba-strokes-avg" class="text-indigo-700">0.0</strong></span>
+            <span class="font-bold text-slate-700">Ciclos/tramo: <strong id="sw-ba-strokes-avg" class="text-indigo-700">0.0</strong></span>
             <span class="font-bold text-slate-700">Prom.: <strong id="sw-ba-time-avg" class="text-indigo-700">0.00 s</strong></span>
             <span class="font-bold text-slate-700">Frec.: <strong id="sw-ba-spm" class="text-indigo-700">0.0 braz/min</strong></span>
-            <span class="font-bold text-slate-700">Long.: <strong id="sw-ba-stroke-len" class="text-sky-700">0.00 m/braz</strong></span>
+            <span class="font-bold text-slate-700">Long. Ref.: <strong id="sw-ba-stroke-len" class="text-sky-700">0.00 m/ciclo</strong></span>
           </div>
         </div>
       </div>
