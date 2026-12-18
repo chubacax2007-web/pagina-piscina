@@ -17,7 +17,7 @@ let pendingSessionPayload = null;
 let isPollingSmartwatch = false;
 let batteryAlertShown = false;
 
-const LIVE_POINTS = 20; // ~6 segundos de historial en vivo (20 x 300ms)
+const LIVE_POINTS = 20; // ~4 segundos de historial en vivo (20 x 200ms)
 let liveForceLeftBuffer = Array(LIVE_POINTS).fill(0);
 let liveForceRightBuffer = Array(LIVE_POINTS).fill(0);
 let liveArmBuffer = Array(LIVE_POINTS).fill(0);
@@ -30,47 +30,226 @@ function calcTakeoffSpeed(forceN, contactSec) {
   return (0.5 * forceN * contactSec) / SWIMMER_MASS_KG;
 }
 
-let strokeHistory = []; // Tiempos por brazada en segundos: [1.15, 1.10, ...]
-let prevArmCycle360 = null;
-let lastStrokeRecordedMs = 0;
-let lastRecordedSpm = null;
+// =========================================================================
+// DETECTOR REAL DE BRAZADAS E HISTÓRICO PUNTO A PUNTO (A -> B y B -> A)
+// =========================================================================
+let strokeSegments = [
+  { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
+];
+let strokePhaseState = null; // null | "WATER" | "AIR"
+let strokeCycleStartMs = 0;
 
-function renderStrokeHistory(currentSpm = 0) {
+let padStateInitialized = false;
+let prevPad1Live = false;
+let prevPad2Live = false;
+let lastSeenPad1Time = "";
+let lastSeenPad2Time = "";
+let lastPadSwitchMs = 0;
+
+function getActiveStrokeSegment() {
+  if (strokeSegments.length === 0) {
+    strokeSegments.push({ number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null });
+  }
+  return strokeSegments[strokeSegments.length - 1];
+}
+
+function advanceStrokeSegment(targetNextRoute) {
+  const now = Date.now();
+  const current = getActiveStrokeSegment();
+  current.active = false;
+  current.endedAt = now;
+
+  strokeSegments.push({
+    number: strokeSegments.length + 1,
+    route: targetNextRoute,
+    strokes: [],
+    active: true,
+    startedAt: now,
+    endedAt: null
+  });
+
+  // Reinicia fase para que el viraje en pared no genere una brazada falsa
+  strokePhaseState = null;
+  strokeCycleStartMs = 0;
+  renderStrokeHistory();
+}
+
+function handlePlatformTouchForStrokes(platform) {
+  const now = Date.now();
+  if (now - lastPadSwitchMs < 2500) return; // Anti-rebote de un mismo toque
+
+  const current = getActiveStrokeSegment();
+  if (platform === "B") {
+    if (current.route === "A → B") {
+      lastPadSwitchMs = now;
+      advanceStrokeSegment("B → A");
+    } else if (current.strokes.length === 0) {
+      current.startedAt = now;
+      lastPadSwitchMs = now;
+    }
+  } else if (platform === "A") {
+    if (current.route === "B → A") {
+      lastPadSwitchMs = now;
+      advanceStrokeSegment("A → B");
+    } else if (current.strokes.length === 0) {
+      // Toque inicial de salida desde Punto A
+      current.startedAt = now;
+      strokePhaseState = null;
+      strokeCycleStartMs = 0;
+      lastPadSwitchMs = now;
+    }
+  }
+}
+
+function switchStrokeSegmentManual() {
+  const current = getActiveStrokeSegment();
+  const nextRoute = current.route === "A → B" ? "B → A" : "A → B";
+  lastPadSwitchMs = Date.now();
+  advanceStrokeSegment(nextRoute);
+}
+
+function processStrokeCycleAngle(armCycle360) {
+  const now = Date.now();
+  const inWaterZone = armCycle360 >= 20 && armCycle360 <= 160;
+  const inAirZone = armCycle360 >= 200 && armCycle360 <= 340;
+
+  if (inWaterZone) {
+    if (strokePhaseState === null) {
+      strokePhaseState = "WATER";
+      strokeCycleStartMs = now;
+    } else if (strokePhaseState === "AIR") {
+      // Completó un ciclo completo (AGUA -> AIRE -> AGUA)
+      const strokeSec = (now - strokeCycleStartMs) / 1000;
+      if (strokeSec >= 0.4 && strokeSec <= 20.0) {
+        const current = getActiveStrokeSegment();
+        current.strokes.push(Number(strokeSec.toFixed(2)));
+        renderStrokeHistory();
+      }
+      strokePhaseState = "WATER";
+      strokeCycleStartMs = now;
+    }
+  } else if (inAirZone) {
+    if (strokePhaseState === null) {
+      strokePhaseState = "AIR";
+      strokeCycleStartMs = now;
+    } else if (strokePhaseState === "WATER") {
+      strokePhaseState = "AIR";
+    }
+  }
+}
+
+function computeRouteStats(routeLabel) {
+  const segs = strokeSegments.filter(s => s.route === routeLabel && s.strokes.length > 0);
+  const all = segs.flatMap(s => s.strokes);
+  const avgStrokesPerLeg = segs.length > 0 ? all.length / segs.length : 0;
+  const avgTime = all.length > 0 ? all.reduce((a, b) => a + b, 0) / all.length : 0;
+  const spm = avgTime > 0 ? 60 / avgTime : 0;
+  return { count: all.length, legs: segs.length, avgStrokesPerLeg, avgTime, spm };
+}
+
+function getRealGlobalStrokeSpm() {
+  const allStrokes = strokeSegments.flatMap(s => s.strokes);
+  if (allStrokes.length === 0) return 0;
+  const avgSec = allStrokes.reduce((a, b) => a + b, 0) / allStrokes.length;
+  return avgSec > 0 ? 60 / avgSec : 0;
+}
+
+function renderStrokeHistory() {
+  const activeSeg = getActiveStrokeSegment();
+  const allStrokes = strokeSegments.flatMap(s => s.strokes);
+  const segsWithStrokes = strokeSegments.filter(s => s.strokes.length > 0);
+
+  const avgSec = allStrokes.length > 0
+    ? allStrokes.reduce((a, b) => a + b, 0) / allStrokes.length
+    : 0;
+  const freqSpm = avgSec > 0 ? 60 / avgSec : 0;
+  const avgPerLeg = segsWithStrokes.length > 0
+    ? allStrokes.length / segsWithStrokes.length
+    : 0;
+
+  const badgeEl = document.getElementById("sw-active-segment-badge");
   const spmEl = document.getElementById("sw-freq-spm");
   const avgEl = document.getElementById("sw-stroke-avg-sec");
   const countEl = document.getElementById("sw-stroke-count");
+  const avgLegEl = document.getElementById("sw-stroke-avg-per-leg");
   const listEl = document.getElementById("sw-stroke-history-list");
 
-  const avgSec = strokeHistory.length > 0
-    ? strokeHistory.reduce((acc, s) => acc + s, 0) / strokeHistory.length
-    : (currentSpm > 0 ? 60 / currentSpm : 0);
+  if (badgeEl) {
+    badgeEl.textContent = `● Tramo #${activeSeg.number} en curso: ${activeSeg.route}`;
+    badgeEl.className = activeSeg.route === "A → B"
+      ? "bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[11px] font-black"
+      : "bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full text-[11px] font-black";
+  }
 
-  const displaySpm = currentSpm > 0
-    ? Number(currentSpm)
-    : (avgSec > 0 ? 60 / avgSec : 0);
-
-  if (spmEl) spmEl.textContent = `${displaySpm.toFixed(1)} braz/min`;
+  if (spmEl) spmEl.textContent = `${freqSpm.toFixed(1)} braz/min`;
   if (avgEl) avgEl.textContent = `${avgSec.toFixed(2)} s`;
-  if (countEl) countEl.textContent = `${strokeHistory.length}`;
+  if (countEl) countEl.textContent = `${allStrokes.length}`;
+  if (avgLegEl) avgLegEl.textContent = `Promedio por tramo: ${avgPerLeg.toFixed(1)} brazadas (${segsWithStrokes.length} tramos)`;
+
+  // Promedios separados A -> B y B -> A
+  const ab = computeRouteStats("A → B");
+  const ba = computeRouteStats("B → A");
+
+  const abStrokesEl = document.getElementById("sw-ab-strokes-avg");
+  const abTimeEl = document.getElementById("sw-ab-time-avg");
+  const abSpmEl = document.getElementById("sw-ab-spm");
+  if (abStrokesEl) abStrokesEl.textContent = ab.avgStrokesPerLeg.toFixed(1);
+  if (abTimeEl) abTimeEl.textContent = `${ab.avgTime.toFixed(2)} s`;
+  if (abSpmEl) abSpmEl.textContent = `${ab.spm.toFixed(1)} braz/min`;
+
+  const baStrokesEl = document.getElementById("sw-ba-strokes-avg");
+  const baTimeEl = document.getElementById("sw-ba-time-avg");
+  const baSpmEl = document.getElementById("sw-ba-spm");
+  if (baStrokesEl) baStrokesEl.textContent = ba.avgStrokesPerLeg.toFixed(1);
+  if (baTimeEl) baTimeEl.textContent = `${ba.avgTime.toFixed(2)} s`;
+  if (baSpmEl) baSpmEl.textContent = `${ba.spm.toFixed(1)} braz/min`;
 
   if (listEl) {
-    if (strokeHistory.length === 0) {
-      listEl.innerHTML = '<div class="text-slate-400 italic">Sin brazadas registradas aún...</div>';
+    if (allStrokes.length === 0 && strokeSegments.length <= 1) {
+      listEl.innerHTML = '<div class="text-xs text-slate-400 italic">Sin brazadas registradas aún...</div>';
     } else {
-      listEl.innerHTML = strokeHistory
-        .map((sec, idx) => `<div class="py-0.5 border-b border-slate-100 last:border-0">- ${idx + 1}: <span class="font-black text-slate-900">${sec.toFixed(2)} s</span></div>`)
-        .join("");
+      listEl.innerHTML = strokeSegments.map(seg => {
+        const segCount = seg.strokes.length;
+        const segAvg = segCount > 0 ? seg.strokes.reduce((a, b) => a + b, 0) / segCount : 0;
+        const segSpm = segAvg > 0 ? 60 / segAvg : 0;
+        const isAB = seg.route === "A → B";
+        const borderClass = isAB ? "border-emerald-200 bg-emerald-50/40" : "border-indigo-200 bg-indigo-50/40";
+        const pillClass = isAB ? "bg-emerald-100 text-emerald-800" : "bg-indigo-100 text-indigo-800";
+
+        const strokesHtml = segCount === 0
+          ? '<div class="text-[11px] text-slate-400 italic">Esperando brazadas en este tramo...</div>'
+          : `<div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-1.5 font-mono text-xs text-slate-700 mt-1.5">
+              ${seg.strokes.map((sec, idx) => `<div class="bg-white border border-slate-200 rounded-lg px-2 py-1">- ${idx + 1}: <span class="font-black text-slate-900">${sec.toFixed(2)} s</span></div>`).join("")}
+            </div>`;
+
+        return `
+          <div class="p-3 rounded-xl border ${borderClass}">
+            <div class="flex flex-wrap justify-between items-center gap-2 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full font-black text-[11px] ${pillClass}">Tramo #${seg.number}: ${seg.route}</span>
+                ${seg.active ? '<span class="text-[10px] font-black text-emerald-600 uppercase">● En curso</span>' : '<span class="text-[10px] font-bold text-slate-400 uppercase">Completado</span>'}
+              </div>
+              <div class="font-bold text-slate-700 text-[11px]">
+                <strong>${segCount}</strong> brazadas | Prom: <strong>${segAvg.toFixed(2)} s</strong> | <strong>${segSpm.toFixed(1)} braz/min</strong>
+              </div>
+            </div>
+            ${strokesHtml}
+          </div>
+        `;
+      }).join("");
       listEl.scrollTop = listEl.scrollHeight;
     }
   }
 }
 
 function resetStrokeHistory() {
-  strokeHistory = [];
-  prevArmCycle360 = null;
-  lastStrokeRecordedMs = 0;
-  lastRecordedSpm = null;
-  renderStrokeHistory(0);
+  strokeSegments = [
+    { number: 1, route: "A → B", strokes: [], active: true, startedAt: Date.now(), endedAt: null }
+  ];
+  strokePhaseState = null;
+  strokeCycleStartMs = 0;
+  lastPadSwitchMs = 0;
+  renderStrokeHistory();
 }
 
 function updatePostureDiagrams(cycleDeg) {
@@ -149,9 +328,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     console.warn("[auth/me]", error);
   }
 
+  renderStrokeHistory();
   loadInitialData();
   setInterval(pollPoolSessionStatus, 1000);
-  setInterval(pollSmartwatchLive, 300);
+  setInterval(pollSmartwatchLive, 200);
 });
 
 async function loadInitialData() {
@@ -539,8 +719,36 @@ async function pollSmartwatchLive() {
     const speedAvgEl = document.getElementById("sw-speed-avg");
     const speedDispEl = document.getElementById("sw-speed-disp");
 
-    // 1. Plataforma de Viraje en Vivo (independiente del smartwatch)
-    if (status.pad_live) {
+    const pad1Live = Boolean(status.pad_live);
+    const pad2Live = Boolean(status.pad2_live);
+    const pad1Time = status.pad_time || "";
+    const pad2Time = status.pad2_time || "";
+
+    // Sincronización inicial de marcas de tiempo para no disparar cambios de tramo con datos viejos
+    if (!padStateInitialized) {
+      prevPad1Live = pad1Live;
+      prevPad2Live = pad2Live;
+      lastSeenPad1Time = pad1Time;
+      lastSeenPad2Time = pad2Time;
+      padStateInitialized = true;
+    } else {
+      const pad1Triggered = (pad1Live && !prevPad1Live) || (pad1Time && pad1Time !== lastSeenPad1Time);
+      const pad2Triggered = (pad2Live && !prevPad2Live) || (pad2Time && pad2Time !== lastSeenPad2Time);
+
+      if (pad2Triggered) {
+        handlePlatformTouchForStrokes("B");
+      } else if (pad1Triggered) {
+        handlePlatformTouchForStrokes("A");
+      }
+
+      prevPad1Live = pad1Live;
+      prevPad2Live = pad2Live;
+      if (pad1Time) lastSeenPad1Time = pad1Time;
+      if (pad2Time) lastSeenPad2Time = pad2Time;
+    }
+
+    // 1. Plataforma de Viraje en Vivo (Punto A)
+    if (pad1Live) {
       const liveForceN = Number(status.pad_live_force_n || 0);
       const liveWeightKg = Number(status.pad_live_weight_kg || (liveForceN / 9.81));
       const liveContactSec = Number(status.pad_live_contact_time || 0);
@@ -569,7 +777,7 @@ async function pollSmartwatchLive() {
       if (padForceEl) padForceEl.textContent = `${lastPeakN.toFixed(2)} N`;
       if (padWeightEl) padWeightEl.textContent = `${lastPeakKg.toFixed(2)} kg`;
       if (padContactEl) padContactEl.textContent = `${lastContactSec.toFixed(3)} s`;
-      if (padMetaEl) padMetaEl.textContent = `PLATAFORMA 1 • ${status.pad_time || "--:--:--"}`;
+      if (padMetaEl) padMetaEl.textContent = `PLATAFORMA 1 • ${pad1Time || "--:--:--"}`;
       if (speedAvgEl) speedAvgEl.textContent = `${exitSpeed.toFixed(2)} m/s`;
       if (speedDispEl) speedDispEl.textContent = `Último despegue (${lastContactSec.toFixed(3)} s)`;
     }
@@ -582,7 +790,7 @@ async function pollSmartwatchLive() {
     const pad2MetaEl = document.getElementById("pad2-live-meta");
     const pad2ExitEl = document.getElementById("pad2-exit-speed");
 
-    if (status.pad2_live) {
+    if (pad2Live) {
       const liveForceN2 = Number(status.pad2_live_force_n || 0);
       const liveWeightKg2 = Number(status.pad2_live_weight_kg || (liveForceN2 / 9.81));
       const liveContactSec2 = Number(status.pad2_live_contact_time || 0);
@@ -610,7 +818,7 @@ async function pollSmartwatchLive() {
       if (pad2ForceEl) pad2ForceEl.textContent = `${lastPeakN2.toFixed(2)} N`;
       if (pad2WeightEl) pad2WeightEl.textContent = `${lastPeakKg2.toFixed(2)} kg`;
       if (pad2ContactEl) pad2ContactEl.textContent = `${lastContactSec2.toFixed(3)} s`;
-      if (pad2MetaEl) pad2MetaEl.textContent = `PLATAFORMA 2 (B) • ${status.pad2_time || "--:--:--"}`;
+      if (pad2MetaEl) pad2MetaEl.textContent = `PLATAFORMA 2 (B) • ${pad2Time || "--:--:--"}`;
       if (pad2ExitEl) pad2ExitEl.textContent = `Salida: ${exitSpeed2.toFixed(2)} m/s`;
     }
 
@@ -632,11 +840,6 @@ async function pollSmartwatchLive() {
     }
 
     if (status.connected) {
-      const liveSpm = Number(status.stroke_rate ?? 0);
-      if (spmEl) {
-        spmEl.textContent = `${liveSpm.toFixed(1)} braz/min`;
-      }
-
       if (bannerSwEl) {
         bannerSwEl.textContent = `🟢 ${status.hand} (${status.battery}%)`;
         bannerSwEl.className = "text-xs font-black text-emerald-300";
@@ -651,33 +854,14 @@ async function pollSmartwatchLive() {
       const armZone = armCycle360 > 180 ? "AIRE (Recobro)" : "AGUA (Tracción)";
       document.getElementById("sw-elbow-avg").textContent = `${armCycle360}°`;
 
-      // Registro en vivo del histórico de brazadas (en segundos)
-      if (Array.isArray(status.stroke_history) && status.stroke_history.length > 0) {
-        strokeHistory = status.stroke_history.map(v => Number(v)).filter(v => v > 0);
-      } else if (lastRecordedSpm === null) {
-        lastRecordedSpm = liveSpm;
-      } else {
-        const nowMs = Date.now();
-        const crossed180 = prevArmCycle360 !== null && prevArmCycle360 <= 180 && armCycle360 > 180;
-        const spmChanged = liveSpm > 0 && Math.abs(liveSpm - lastRecordedSpm) >= 0.05;
+      // Conteo real de brazadas por ciclo completo (AGUA <-> AIRE)
+      processStrokeCycleAngle(armCycle360);
 
-        if ((crossed180 || spmChanged) && (nowMs - lastStrokeRecordedMs >= 500)) {
-          let strokeSec = 0;
-          if (liveSpm > 0) {
-            strokeSec = 60 / liveSpm;
-          } else if (lastStrokeRecordedMs > 0) {
-            strokeSec = (nowMs - lastStrokeRecordedMs) / 1000;
-          }
-
-          if (strokeSec >= 0.35 && strokeSec <= 6.0) {
-            strokeHistory.push(Number(strokeSec.toFixed(2)));
-            lastStrokeRecordedMs = nowMs;
-            lastRecordedSpm = liveSpm;
-          }
-        }
+      // Mostrar frecuencia real calculada (nunca valor de ejemplo)
+      const realSpm = getRealGlobalStrokeSpm();
+      if (spmEl) {
+        spmEl.textContent = `${realSpm.toFixed(1)} braz/min`;
       }
-      prevArmCycle360 = armCycle360;
-      renderStrokeHistory(liveSpm);
 
       // Pronación / Supinación de muñeca (-180° a +180°)
       document.getElementById("sw-wrist-avg").textContent = `${status.shoulder_angle}°`;
@@ -882,10 +1066,6 @@ function inspectSessionDetail(sessionId) {
     `;
   }
 
-  document.getElementById("sw-live-spm").textContent = `${currentSpm.toFixed(1)} braz/min`;
-  if (strokeHistory.length === 0) {
-    renderStrokeHistory(currentSpm);
-  }
   document.getElementById("sw-elbow-avg").textContent = `${armAngle}°`;
   document.getElementById("sw-wrist-avg").textContent = `${current.shoulder_angle.avg}°`;
 
@@ -920,9 +1100,6 @@ function clearBiomechanicsView() {
   document.getElementById("sw-elbow-avg").textContent = "0°";
   document.getElementById("sw-wrist-avg").textContent = "0°";
   document.getElementById("sw-force-avg").textContent = "0 N / 0 N";
-  if (strokeHistory.length === 0) {
-    renderStrokeHistory(0);
-  }
   updatePostureDiagrams(0);
   renderSmartwatchCharts([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0], null, false);
 }
@@ -967,7 +1144,7 @@ function renderComparisonChart(sessions) {
 
 function renderSmartwatchCharts(forceLeft, forceRight, angles, wristAngles = null, isLive = false) {
   const liveLabels = Array.from({ length: LIVE_POINTS }, (_, i) =>
-    i === LIVE_POINTS - 1 ? "Ahora" : `-${((LIVE_POINTS - 1 - i) * 0.3).toFixed(1)}s`
+    i === LIVE_POINTS - 1 ? "Ahora" : `-${((LIVE_POINTS - 1 - i) * 0.2).toFixed(1)}s`
   );
 
   if (forceChartInstance) {
