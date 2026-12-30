@@ -1,4 +1,5 @@
 require 'json'
+require 'csv'
 require 'bcrypt'
 require 'securerandom'
 
@@ -8,15 +9,18 @@ module Api
       skip_before_action :verify_authenticity_token
 
       DB_FILE = Rails.root.join('db', 'users_db.json')
+      APP_STORE_KEY = "swiitroom_users_and_routines"
 
       @@active_pool_session = {
         "active" => false, "athlete" => nil, "style" => nil,
-        "distance" => nil, "coach" => nil, "routine_title" => nil,
+        "distance" => nil, "pool_length_m" => 25, "coach" => nil, "routine_title" => nil,
         "start_timestamp" => nil, "last_lap_timestamp" => nil,
         "last_pad_a_timestamp" => nil, "last_pad_b_timestamp" => nil,
         "laps" => 0, "last_lap_split" => 0.0, "live_speed_ms" => 0.0,
         "pad_b_count" => 0, "last_ab_split" => 0.0, "live_ab_speed_ms" => 0.0,
-        "reaction_time" => 0.0, "turn_time" => 0.0
+        "reaction_time" => 0.0, "turn_time" => 0.0,
+        "pad1_peak_n" => 0.0, "pad1_contact_time" => 0.0,
+        "pad2_peak_n" => 0.0, "pad2_contact_time" => 0.0
       }
 
       @@last_pad_touch = {
@@ -89,7 +93,6 @@ module Api
           return
         end
 
-        # Solo registra en RAM el estado en vivo si hay entrenamiento activo
         record_smartwatch_ping!
 
         # 1) Recepción por lotes (20 Hz = 0.05 s para PAD_ | 10 Hz = 0.1 s para smartwatch)
@@ -126,16 +129,19 @@ module Api
         attrs = telemetry_params.to_h
         is_pad = attrs["hand"].to_s.start_with?("PAD_")
 
-        # 2) Plataforma de carga (PAD_): se guarda individualmente y registra vuelta/parcial en vivo
+        # 2) Plataforma de carga (PAD_): guarda y actualiza picos/parciales en vivo
         if is_pad
           telemetry = Telemetry.new(attrs)
           if telemetry.save
             publish_mqtt_async(telemetry)
 
             contact_sec = telemetry.stroke_rate.to_f > 0 ? telemetry.stroke_rate.to_f : telemetry.uptime_sec.to_f
+            force_val = telemetry.force_n.to_f.round(2)
             if attrs["hand"].to_s.include?("PLATAFORMA_2")
+              track_active_pad_metrics!(:pad2, force_val, contact_sec)
               register_pad_b_split!(contact_sec)
             else
+              track_active_pad_metrics!(:pad1, force_val, contact_sec)
               register_pad_lap!(contact_sec)
             end
 
@@ -177,7 +183,6 @@ module Api
               row[k] = (prev[k].to_f + (attrs[k].to_f - prev[k].to_f) * ratio).round
             end
 
-            # Interpolación circular (camino más corto en 0°–360° al cruzar 359° -> 0°)
             unless attrs["phase_pull"].nil? || prev["phase_pull"].nil?
               p0 = prev["phase_pull"].to_f % 360.0
               p1 = attrs["phase_pull"].to_f % 360.0
@@ -261,8 +266,138 @@ module Api
         render json: load_db["athletes"].map { |u| safe_user(u) }
       end
 
+      # Devuelve el 100% de los entrenamientos guardados en PostgreSQL (sin límite)
       def sessions
-        render json: load_db["sessions"]
+        render json: load_all_sessions
+      end
+
+      def show_session
+        record = find_training_session(params[:id])
+        unless record
+          return render json: { status: "error", message: "Entrenamiento no encontrado." }, status: :not_found
+        end
+        render json: record.to_api_json
+      end
+
+      # Devuelve las muestras crudas (10Hz / 20Hz) de un entrenamiento desde PostgreSQL
+      def session_telemetry
+        record = find_training_session(params[:id])
+        unless record
+          return render json: { status: "error", message: "Entrenamiento no encontrado." }, status: :not_found
+        end
+
+        samples = record.raw_telemetries_scope.map do |t|
+          local_time = t.created_at.in_time_zone("America/Lima")
+          {
+            "id" => t.id,
+            "timestamp" => local_time.strftime("%Y-%m-%d %H:%M:%S.%3N"),
+            "hand" => t.hand,
+            "is_left" => t.is_left,
+            "arm_angle_360" => t.phase_pull,
+            "elbow_angle" => t.elbow_angle,
+            "wrist_angle" => t.shoulder_angle,
+            "phase_entry" => t.phase_entry,
+            "phase_push" => t.phase_push,
+            "force_n" => t.force_n,
+            "force_left" => t.force_left,
+            "force_right" => t.force_right,
+            "strokes" => t.strokes,
+            "stroke_rate" => t.stroke_rate,
+            "battery" => t.battery,
+            "battery_voltage" => t.battery_voltage,
+            "charging_qi" => t.charging_qi
+          }
+        end
+
+        render json: {
+          session: record.to_api_json,
+          telemetry_count: samples.size,
+          samples: samples
+        }
+      end
+
+      # Descarga directa en CSV de TODOS los entrenamientos de la base de datos
+      def export_sessions_csv
+        list = load_all_sessions
+        if params[:athlete].present? && params[:athlete] != "ALL"
+          list = list.select { |s| s["athlete"] == params[:athlete] }
+        end
+
+        csv_body = "\uFEFF" + CSV.generate do |csv|
+          csv << [
+            "ID Sesion", "Atleta", "Fecha", "Inicio", "Fin", "Estilo", "Distancia",
+            "Distancia (m)", "Piscina (m)", "Tiempo Total (s)", "Parcial 50m (s)",
+            "Velocidad Media (m/s)", "T. Reaccion (s)", "T. Vuelta (s)",
+            "Frec. Brazada (spm)", "Total Brazadas",
+            "Plat.1 Fuerza Pico (N)", "Plat.1 Contacto (s)", "Plat.1 Vel. Salida (m/s)",
+            "Plat.2 Fuerza Pico (N)", "Plat.2 Contacto (s)",
+            "Angulo Brazo (deg)", "Angulo Muneca (deg)",
+            "Fuerza Izq (N)", "Fuerza Der (N)", "Muestras Crudas BD"
+          ]
+          list.each do |s|
+            elbow = s["elbow_angle"] || {}
+            shoulder = s["shoulder_angle"] || {}
+            fl = s["force_left"] || {}
+            fr = s["force_right"] || {}
+            csv << [
+              s["id"], s["athlete"], s["date"], s["started_at"], s["ended_at"],
+              s["style"], s["distance"], s["distance_m"], s["pool_length_m"],
+              s["time_sec"], s["split_50m"], s["speed_ms"],
+              s["reaction_time"], s["turn_time"],
+              s["stroke_rate"], s["total_strokes"],
+              s["pad1_peak_n"], s["pad1_contact_time"], s["takeoff_speed_ms"],
+              s["pad2_peak_n"], s["pad2_contact_time"],
+              elbow["phase_pull"] || elbow["avg"], shoulder["avg"],
+              fl["avg"], fr["avg"], s["telemetry_count"]
+            ]
+          end
+        end
+
+        filename = "SWiiTroom_Historico_Completo_#{Time.current.in_time_zone('America/Lima').strftime('%Y%m%d_%H%M')}.csv"
+        send_data csv_body, filename: filename, type: "text/csv; charset=utf-8", disposition: "attachment"
+      end
+
+      # Descarga directa en CSV de la telemetría cruda (10Hz/20Hz) de una sesión puntual
+      def export_session_raw_csv
+        record = find_training_session(params[:id])
+        unless record
+          return render plain: "Entrenamiento no encontrado.", status: :not_found
+        end
+
+        rows = record.raw_telemetries_scope
+        csv_body = "\uFEFF" + CSV.generate do |csv|
+          csv << [
+            "ID Muestra", "ID Sesion", "Atleta", "Fecha y Hora (Lima)",
+            "Origen / Mano", "Es Izquierda", "Angulo Brazo 360 (deg)",
+            "Angulo Codo (deg)", "Rotacion Muneca (deg)",
+            "Fase Entrada (deg)", "Fase Empuje (deg)",
+            "Fuerza Activa (N)", "Fuerza Izq (N)", "Fuerza Der (N)",
+            "Brazadas", "Frec. Brazada / T. Contacto",
+            "Bateria (%)", "Voltaje (V)", "Carga Qi"
+          ]
+          if rows.any?
+            rows.each do |t|
+              local_time = t.created_at.in_time_zone("America/Lima")
+              csv << [
+                t.id, record.session_code, record.athlete,
+                local_time.strftime("%Y-%m-%d %H:%M:%S.%3N"),
+                t.hand, t.is_left, t.phase_pull, t.elbow_angle, t.shoulder_angle,
+                t.phase_entry, t.phase_push, t.force_n, t.force_left, t.force_right,
+                t.strokes, t.stroke_rate, t.battery, t.battery_voltage, t.charging_qi
+              ]
+            end
+          else
+            csv << [
+              "-", record.session_code, record.athlete, record.session_date,
+              "Sin muestras crudas en ventana de tiempo (sesion resumen o de referencia)",
+              "", "", "", "", "", "", "", "", "", "", "", "", "", ""
+            ]
+          end
+        end
+
+        safe_athlete = record.athlete.to_s.gsub(/[^a-zA-Z0-9_-]+/, "_")
+        filename = "SWiiTroom_Crudo_#{record.session_code}_#{safe_athlete}.csv"
+        send_data csv_body, filename: filename, type: "text/csv; charset=utf-8", disposition: "attachment"
       end
 
       def admin_users
@@ -414,6 +549,7 @@ module Api
           "athlete" => params[:athlete],
           "style" => params[:style] || "Crol / Libre",
           "distance" => params[:distance] || "50 m",
+          "pool_length_m" => (params[:pool_length_m].to_i > 0 ? params[:pool_length_m].to_i : 25),
           "coach" => session.dig(:user, "name") || params[:coach] || "Pepe Gómez",
           "routine_title" => params[:routine_title] || "Sesión en Piscina",
           "start_timestamp" => now_f,
@@ -427,7 +563,11 @@ module Api
           "last_ab_split" => 0.0,
           "live_ab_speed_ms" => 0.0,
           "reaction_time" => 0.0,
-          "turn_time" => 0.0
+          "turn_time" => 0.0,
+          "pad1_peak_n" => 0.0,
+          "pad1_contact_time" => 0.0,
+          "pad2_peak_n" => 0.0,
+          "pad2_contact_time" => 0.0
         }
         render json: { status: "success", session: @@active_pool_session }
       end
@@ -438,27 +578,34 @@ module Api
           return render json: { status: "error", message: "No hay ninguna sesión en curso." }, status: :bad_request
         end
 
-        db = load_db
+        ensure_sessions_seeded!
+
         start_ts = @@active_pool_session["start_timestamp"].to_f
-        elapsed = [12.5, Time.now.to_f - start_ts].max.round(3)
+        started_at = Time.at(start_ts).utc
+        ended_at = Time.current.utc
+        elapsed = [1.0, (Time.now.to_f - start_ts)].max.round(3)
+
         dist_str = @@active_pool_session["distance"].to_s
         dist_m = dist_str.include?("1 km") ? 1000 : (dist_str[/\d+/]&.to_i || 50)
+        pool_length_m = params[:pool_length_m].to_i > 0 ? params[:pool_length_m].to_i : (@@active_pool_session["pool_length_m"].to_i > 0 ? @@active_pool_session["pool_length_m"].to_i : 25)
         speed_ms = (dist_m.to_f / elapsed).round(2)
         split_50 = (dist_m <= 50 ? elapsed : (elapsed / (dist_m / 50.0))).round(2)
 
-        session_sw_scope = Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%")
-                                    .where("created_at >= ?", Time.at(start_ts))
+        session_all_scope = Telemetry.where("created_at >= ? AND created_at <= ?", started_at, ended_at)
+        raw_count = session_all_scope.count
+
+        session_sw_scope = session_all_scope.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%")
         last = session_sw_scope.order(id: :desc).first ||
                Telemetry.where("hand IS NULL OR hand NOT LIKE ?", "PAD_%").order(id: :desc).first
-        sw_active = last && (Time.now - last.created_at) <= 60
+        sw_active = last && (Time.now - last.created_at) <= 120
 
         elbow_avg = (sw_active && last.elbow_angle.to_i > 0) ? last.elbow_angle : 89
         elbow_min = (sw_active && last.elbow_min.to_i > 0) ? last.elbow_min : [0, elbow_avg - 3].max
         elbow_max = (sw_active && last.elbow_max.to_i > 0) ? last.elbow_max : [165, elbow_avg + 3].min
 
-        shoulder_avg = (sw_active && last.shoulder_angle.to_i > 0) ? last.shoulder_angle : 56
-        shoulder_min = (sw_active && last.shoulder_min.to_i > 0) ? last.shoulder_min : [0, shoulder_avg - 3].max
-        shoulder_max = (sw_active && last.shoulder_max.to_i > 0) ? last.shoulder_max : [180, shoulder_avg + 3].min
+        shoulder_avg = (sw_active && last.shoulder_angle.to_i != 0) ? last.shoulder_angle : 0
+        shoulder_min = (sw_active && last.shoulder_min.to_i != 0) ? last.shoulder_min : shoulder_avg
+        shoulder_max = (sw_active && last.shoulder_max.to_i != 0) ? last.shoulder_max : shoulder_avg
 
         is_left = last.nil? || last.is_left.nil? ? true : last.is_left
         active_force = (sw_active && last.force_n.to_i > 0) ? last.force_n.to_i : 0
@@ -471,8 +618,19 @@ module Api
           f_right = (sw_active && last.force_right.to_i > 0) ? last.force_right.to_i : active_force
         end
 
+        clean_segments = sanitize_stroke_segments(params[:stroke_segments])
+        segment_strokes = clean_segments.flat_map { |seg| seg["strokes"] || [] }
+        total_strokes = if segment_strokes.any?
+                          segment_strokes.size
+                        else
+                          session_sw_scope.maximum(:strokes).to_i
+                        end
+
         avg_session_spm = session_sw_scope.where("stroke_rate > 0").average(:stroke_rate)
-        spm = if avg_session_spm
+        spm = if segment_strokes.any?
+                avg_dur = segment_strokes.sum.to_f / segment_strokes.size
+                avg_dur > 0 ? (60.0 / avg_dur) : 0.0
+              elsif avg_session_spm
                 avg_session_spm.to_f
               elsif sw_active
                 last.stroke_rate.to_f
@@ -480,19 +638,13 @@ module Api
                 0.0
               end
 
-        new_session = {
-          "id" => format("SES-%03d", db["sessions"].length + 1),
-          "athlete" => @@active_pool_session["athlete"],
-          "date" => Time.now.strftime("%Y-%m-%d"),
-          "style" => @@active_pool_session["style"],
-          "distance" => @@active_pool_session["distance"],
-          "distance_m" => dist_m,
-          "time_sec" => elapsed,
-          "split_50m" => split_50,
-          "reaction_time" => @@active_pool_session["reaction_time"] || 0.0,
-          "turn_time" => @@active_pool_session["turn_time"] || 0.0,
-          "stroke_rate" => spm.round(1),
-          "speed_ms" => speed_ms,
+        pad1_peak = @@active_pool_session["pad1_peak_n"].to_f.round(2)
+        pad1_contact = @@active_pool_session["pad1_contact_time"].to_f.round(3)
+        pad2_peak = @@active_pool_session["pad2_peak_n"].to_f.round(2)
+        pad2_contact = @@active_pool_session["pad2_contact_time"].to_f.round(3)
+        takeoff_speed = (pad1_peak > 0 && pad1_contact > 0) ? ((0.5 * pad1_peak * pad1_contact) / 70.0).round(2) : 0.0
+
+        metrics_payload = {
           "elbow_angle" => {
             "avg" => elbow_avg, "min" => elbow_min, "max" => elbow_max,
             "iqr" => [1.5, ((elbow_max - elbow_min) * 0.5).round(1)].max,
@@ -511,14 +663,41 @@ module Api
           "force_right" => f_right > 0 ? {
             "avg" => f_right, "min" => [0, f_right - 14].max, "max" => f_right + 14,
             "strokes" => [[0, f_right - 5].max, f_right + 3, [0, f_right - 2].max, f_right + 7, [0, f_right - 1].max, f_right + 3]
-          } : { "avg" => 0, "min" => 0, "max" => 0, "strokes" => [0, 0, 0, 0, 0, 0] }
+          } : { "avg" => 0, "min" => 0, "max" => 0, "strokes" => [0, 0, 0, 0, 0, 0] },
+          "stroke_segments" => clean_segments
         }
 
-        db["sessions"] << new_session
-        save_db(db)
+        record = TrainingSession.create!(
+          session_code: TrainingSession.next_session_code,
+          athlete: @@active_pool_session["athlete"] || "Atleta",
+          coach: @@active_pool_session["coach"],
+          routine_title: @@active_pool_session["routine_title"],
+          session_date: Time.current.in_time_zone("America/Lima").strftime("%Y-%m-%d"),
+          started_at: started_at,
+          ended_at: ended_at,
+          style: @@active_pool_session["style"] || "Crol / Libre",
+          distance: @@active_pool_session["distance"] || "50 m",
+          distance_m: dist_m,
+          pool_length_m: pool_length_m,
+          time_sec: elapsed,
+          split_50m: split_50,
+          reaction_time: @@active_pool_session["reaction_time"].to_f.round(3),
+          turn_time: @@active_pool_session["turn_time"].to_f.round(3),
+          stroke_rate: spm.round(1),
+          speed_ms: speed_ms,
+          total_strokes: total_strokes,
+          pad1_peak_n: pad1_peak,
+          pad1_contact_time: pad1_contact,
+          takeoff_speed_ms: takeoff_speed,
+          pad2_peak_n: pad2_peak,
+          pad2_contact_time: pad2_contact,
+          telemetry_count: raw_count,
+          metrics_json: JSON.generate(metrics_payload)
+        )
+
         @@active_pool_session["active"] = false
         @@last_sw_saved = nil
-        render json: { status: "success", session: new_session }
+        render json: { status: "success", session: record.to_api_json }
       end
 
       def activities
@@ -573,9 +752,11 @@ module Api
 
         if pad_side == "PLATAFORMA_2"
           @@last_pad_2_touch = touch_data
+          track_active_pad_metrics!(:pad2, peak_val, contact_sec)
           register_pad_b_split!(contact_sec)
         else
           @@last_pad_touch = touch_data
+          track_active_pad_metrics!(:pad1, peak_val, contact_sec)
           register_pad_lap!(contact_sec)
         end
 
@@ -596,6 +777,92 @@ module Api
       end
 
       private
+
+      def track_active_pad_metrics!(pad_key, force_n, contact_sec)
+        return unless @@active_pool_session["active"]
+        f = force_n.to_f.round(2)
+        t = contact_sec.to_f.round(3)
+        if pad_key == :pad2
+          @@active_pool_session["pad2_peak_n"] = f if f > @@active_pool_session["pad2_peak_n"].to_f
+          @@active_pool_session["pad2_contact_time"] = t if t > 0
+        else
+          @@active_pool_session["pad1_peak_n"] = f if f > @@active_pool_session["pad1_peak_n"].to_f
+          @@active_pool_session["pad1_contact_time"] = t if t > 0
+        end
+      end
+
+      def sanitize_stroke_segments(raw_segments)
+        return [] unless raw_segments.is_a?(Array)
+        raw_segments.map do |seg|
+          h = seg.respond_to?(:to_unsafe_h) ? seg.to_unsafe_h : seg.to_h
+          {
+            "number" => h["number"].to_i,
+            "route" => h["route"].to_s,
+            "strokes" => Array(h["strokes"]).map { |v| v.to_f.round(2) },
+            "active" => false,
+            "startedAt" => h["startedAt"],
+            "endedAt" => h["endedAt"],
+            "pushForceN" => h["pushForceN"].to_f.round(2),
+            "pushContactSec" => h["pushContactSec"].to_f.round(3)
+          }
+        end
+      end
+
+      def ensure_sessions_seeded!
+        return false unless TrainingSession.ensure_table!
+        return true if TrainingSession.exists?
+
+        legacy_sessions = if File.exist?(DB_FILE)
+                            (JSON.parse(File.read(DB_FILE))["sessions"] rescue nil)
+                          end
+        legacy_sessions = default_db["sessions"] if legacy_sessions.blank?
+
+        legacy_sessions.each do |s|
+          next if TrainingSession.exists?(session_code: s["id"])
+          metrics_payload = {
+            "elbow_angle" => s["elbow_angle"],
+            "shoulder_angle" => s["shoulder_angle"],
+            "force_left" => s["force_left"],
+            "force_right" => s["force_right"],
+            "stroke_segments" => s["stroke_segments"] || []
+          }
+          TrainingSession.create!(
+            session_code: s["id"],
+            athlete: s["athlete"],
+            session_date: s["date"],
+            style: s["style"],
+            distance: s["distance"],
+            distance_m: s["distance_m"].to_i,
+            pool_length_m: (s["pool_length_m"] || 25).to_i,
+            time_sec: s["time_sec"].to_f,
+            split_50m: s["split_50m"].to_f,
+            reaction_time: s["reaction_time"].to_f,
+            turn_time: s["turn_time"].to_f,
+            stroke_rate: s["stroke_rate"].to_f,
+            speed_ms: s["speed_ms"].to_f,
+            total_strokes: s["total_strokes"].to_i,
+            telemetry_count: 0,
+            metrics_json: JSON.generate(metrics_payload)
+          )
+        end
+        true
+      rescue => e
+        Rails.logger.error("[ensure_sessions_seeded!] #{e.message}")
+        false
+      end
+
+      def load_all_sessions
+        if ensure_sessions_seeded!
+          TrainingSession.order(session_date: :asc, id: :asc).map(&:to_api_json)
+        else
+          load_db["sessions"] || []
+        end
+      end
+
+      def find_training_session(identifier)
+        return nil unless ensure_sessions_seeded!
+        TrainingSession.find_by(session_code: identifier) || TrainingSession.find_by(id: identifier.to_i)
+      end
 
       def record_smartwatch_ping!
         sample = if params[:samples].is_a?(Array) && params[:samples].any?
@@ -619,6 +886,7 @@ module Api
           target_pad["live_weight_kg"] = (force_n / 9.81).round(2)
           target_pad["live_contact_time"] = contact_sec
           target_pad["timestamp"] = Time.now.strftime("%H:%M:%S")
+          track_active_pad_metrics!(is_pad_2 ? :pad2 : :pad1, force_n, contact_sec)
           return
         end
 
@@ -649,7 +917,6 @@ module Api
         last_ts = (@@active_pool_session["last_lap_timestamp"] || @@active_pool_session["start_timestamp"]).to_f
         split = (now_f - last_ts).round(3)
 
-        # Filtro anti-rebote de 3 s (evita contar doble si el ESP32 envía a 2 rutas por el mismo toque)
         if split >= 3.0
           @@active_pool_session["laps"] = @@active_pool_session["laps"].to_i + 1
           @@active_pool_session["last_lap_split"] = split
@@ -669,7 +936,6 @@ module Api
         now_f = Time.now.to_f
         @@active_pool_session["turn_time"] = contact_sec.to_f.round(3) if contact_sec.to_f > 0
 
-        # Anti-rebote de 3 s en Plataforma 2
         last_b = @@active_pool_session["last_pad_b_timestamp"]
         return if last_b && (now_f - last_b.to_f) < 3.0
 
@@ -750,18 +1016,26 @@ module Api
         )
       end
 
+      # Guarda usuarios y rutinas en PostgreSQL (app_stores) con respaldo local
       def load_db
-        if File.exist?(DB_FILE)
-          JSON.parse(File.read(DB_FILE)) rescue default_db
-        else
-          db = default_db
-          save_db(db)
-          db
-        end
+        stored = AppStore.read_json(APP_STORE_KEY)
+        return stored if stored.is_a?(Hash) && stored["athletes"].is_a?(Array)
+
+        initial = if File.exist?(DB_FILE)
+                    JSON.parse(File.read(DB_FILE)) rescue default_db
+                  else
+                    default_db
+                  end
+        initial.delete("sessions")
+        AppStore.write_json(APP_STORE_KEY, initial)
+        initial
       end
 
       def save_db(db)
-        File.write(DB_FILE, JSON.pretty_generate(db))
+        clean = db.dup
+        clean.delete("sessions")
+        AppStore.write_json(APP_STORE_KEY, clean)
+        File.write(DB_FILE, JSON.pretty_generate(clean)) rescue nil
       end
 
       def default_db
