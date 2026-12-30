@@ -1,4 +1,4 @@
-<!-- TAB 1: HISTORY, COMPARATOR & PDF/EXCEL EXPORTS -->
+<!-- TAB 1: HISTORY, FREE COMPARATOR (A vs B) & DATABASE EXPORTS -->
 <div id="tab-content-progress" class="space-y-6">
   <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
     <div class="clean-card p-4 rounded-2xl">
@@ -15,46 +15,104 @@
     </div>
     <div class="clean-card p-4 rounded-2xl">
       <div class="text-[10px] text-slate-400 font-bold uppercase">Tiempo Vuelta 50m</div>
-      <div class="text-xl font-black text-rose-600 mt-1" id="stat-turn">1.15 s</div>
+      <div class="text-xl font-black text-rose-600 mt-1" id="stat-turn">0.00 s</div>
     </div>
     <div class="clean-card p-4 rounded-2xl">
       <div class="text-[10px] text-slate-400 font-bold uppercase">Frec. Brazada Media</div>
-      <div class="text-xl font-black text-emerald-600 mt-1" id="stat-stroke-rate">55.4 spm</div>
+      <div class="text-xl font-black text-emerald-600 mt-1" id="stat-stroke-rate">0.0 spm</div>
     </div>
   </div>
 
+  <!-- EXPLORADOR, COMPARADOR Y DESCARGA DE BASE DE DATOS -->
   <div class="clean-card p-5 rounded-3xl space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-4 border-b pb-3">
       <div>
         <h3 class="text-sm font-black text-slate-900 flex items-center gap-2">
-          <i data-lucide="sliders" class="w-4 h-4 text-sky-600"></i> Explorador, Comparador y Exportación en Tablas (PDF / Excel)
+          <i data-lucide="sliders" class="w-4 h-4 text-sky-600"></i> Explorador Histórico, Comparador Libre y Exportación
         </h3>
-        <p class="text-xs text-slate-500">Filtra sesiones o descarga el Reporte Técnico en PDF y en Tabla Excel (.xlsx) con diseño de tablas y bordes.</p>
+        <p class="text-xs text-slate-500">Todos los entrenamientos se guardan en PostgreSQL. Elige cualquier sesión A vs. B o descarga el histórico completo.</p>
       </div>
-      <div class="flex flex-wrap items-end gap-2.5">
+      <div class="flex flex-wrap items-end gap-2">
         <div>
           <label class="block text-[10px] font-bold text-slate-500 uppercase">Filtrar Estilo</label>
           <select id="filter-session-style" onchange="applySessionFilters()" class="bg-slate-50 border rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800">
             <option value="ALL">Todos los Estilos</option>
             <option value="Crol / Libre">Crol / Libre</option>
             <option value="Espalda">Espalda</option>
+            <option value="Pecho">Pecho</option>
             <option value="Mariposa">Mariposa</option>
+            <option value="Combinado">Combinado</option>
           </select>
         </div>
         <div>
-          <label class="block text-[10px] font-bold text-slate-500 uppercase">Rango Comparación</label>
+          <label class="block text-[10px] font-bold text-slate-500 uppercase">Vista / Comparación</label>
           <select id="filter-comparison-mode" onchange="applySessionFilters()" class="bg-sky-50 border border-sky-200 rounded-xl px-3 py-1.5 text-xs font-black text-sky-800">
             <option value="all">Histórico Completo</option>
+            <option value="custom">Comparación Libre (A vs. B)</option>
             <option value="prev">Última vs. Anterior</option>
             <option value="last5">Últimas 5 Sesiones</option>
           </select>
         </div>
-        <button onclick="exportSessionPdf()" class="bg-rose-600 hover:bg-rose-700 text-white font-black px-3.5 py-2 rounded-xl text-xs shadow flex items-center gap-1.5">
-          <i data-lucide="file-text" class="w-4 h-4"></i> Exportar Reporte PDF
+        <button onclick="exportSessionPdf()" class="bg-rose-600 hover:bg-rose-700 text-white font-black px-3 py-2 rounded-xl text-xs shadow flex items-center gap-1.5">
+          <i data-lucide="file-text" class="w-4 h-4"></i> PDF Sesión
         </button>
-        <button onclick="exportSessionExcelTable()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-3.5 py-2 rounded-xl text-xs shadow flex items-center gap-1.5">
-          <i data-lucide="table" class="w-4 h-4"></i> Exportar Tabla Excel (.xlsx)
+        <button onclick="exportSessionExcelTable()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-3 py-2 rounded-xl text-xs shadow flex items-center gap-1.5">
+          <i data-lucide="table" class="w-4 h-4"></i> Excel Sesión
         </button>
+        <button onclick="downloadAllSessionsCsv()" class="bg-slate-900 hover:bg-slate-800 text-sky-300 font-black px-3 py-2 rounded-xl text-xs shadow flex items-center gap-1.5">
+          <i data-lucide="database" class="w-4 h-4"></i> Descargar BD (.csv)
+        </button>
+      </div>
+    </div>
+
+    <!-- SELECTOR LIBRE DE ENTRENAMIENTO A VS. ENTRENAMIENTO B -->
+    <div id="free-comparator-panel" class="bg-sky-50/70 border border-sky-200 p-4 rounded-2xl space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs font-black text-sky-900 flex items-center gap-2">
+          <i data-lucide="git-compare" class="w-4 h-4 text-sky-600"></i> Comparador Libre: Escoge Cualquier Entrenamiento A vs. Entrenamiento B
+        </div>
+        <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 cursor-pointer">
+          <input type="checkbox" id="filter-all-athletes-compare" onchange="refreshFreeComparatorSelectors()" class="rounded border-slate-300">
+          Incluir entrenamientos de todos los atletas
+        </label>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+        <div class="md:col-span-5">
+          <label class="block text-[10px] font-black text-sky-800 uppercase mb-1">Entrenamiento A (Base)</label>
+          <select id="compare-select-a" onchange="handleFreeCompareChange()" class="w-full bg-white border border-sky-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800"></select>
+        </div>
+        <div class="md:col-span-1 flex justify-center">
+          <button type="button" onclick="swapComparedSessions()" title="Intercambiar A y B" class="bg-white hover:bg-sky-100 border border-sky-300 text-sky-700 font-black px-3 py-2 rounded-xl text-xs shadow-sm">
+            ⇄
+          </button>
+        </div>
+        <div class="md:col-span-5">
+          <label class="block text-[10px] font-black text-indigo-800 uppercase mb-1">Entrenamiento B (Comparar contra)</label>
+          <select id="compare-select-b" onchange="handleFreeCompareChange()" class="w-full bg-white border border-indigo-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800"></select>
+        </div>
+        <div class="md:col-span-1 flex gap-1 justify-end">
+          <button type="button" onclick="exportComparisonPdf()" title="Exportar comparativa A vs B a PDF" class="bg-rose-600 hover:bg-rose-700 text-white font-black px-2.5 py-2 rounded-xl text-[11px] shadow">
+            PDF
+          </button>
+          <button type="button" onclick="exportComparisonExcel()" title="Exportar comparativa A vs B a Excel" class="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-2.5 py-2 rounded-xl text-[11px] shadow">
+            XLS
+          </button>
+        </div>
+      </div>
+
+      <div id="free-comparison-table-wrap" class="overflow-x-auto bg-white rounded-xl border border-slate-200 hidden">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 uppercase text-[10px] font-extrabold border-b">
+              <th class="p-2.5">Métrica</th>
+              <th class="p-2.5 text-sky-800" id="cmp-col-a">Entrenamiento A</th>
+              <th class="p-2.5 text-indigo-800" id="cmp-col-b">Entrenamiento B</th>
+              <th class="p-2.5 text-right">Diferencia (B - A)</th>
+            </tr>
+          </thead>
+          <tbody id="free-comparison-tbody" class="divide-y"></tbody>
+        </table>
       </div>
     </div>
 
@@ -65,16 +123,31 @@
       <div id="comparison-summary-card" class="lg:col-span-4 bg-slate-50 p-4 rounded-2xl border space-y-2 text-xs">
         <div class="font-black text-slate-800 uppercase text-[11px]">Resumen Técnico y Cinemático</div>
         <div id="comparison-summary-body" class="space-y-1.5 text-slate-600">
-          Selecciona una sesión de la tabla inferior para inspeccionar sus métricas o exportar su PDF / Tabla Excel.
+          Selecciona una sesión de la tabla inferior o escoge A y B arriba para comparar.
         </div>
       </div>
     </div>
   </div>
 
+  <!-- TABLA HISTÓRICA COMPLETA EN BASE DE DATOS -->
   <div class="clean-card p-6 rounded-3xl space-y-4">
-    <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-      <i data-lucide="calendar-clock" class="w-4 h-4 text-indigo-600"></i> Historial Detallado por Sesión (Incluye T. Vuelta y Frecuencia SPM)
-    </h3>
+    <div class="flex flex-wrap justify-between items-center gap-3">
+      <div>
+        <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+          <i data-lucide="calendar-clock" class="w-4 h-4 text-indigo-600"></i> Historial Completo Guardado en Base de Datos
+        </h3>
+        <span id="db-sessions-count-badge" class="inline-block mt-1 bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+          BD PostgreSQL: 0 entrenamientos
+        </span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input type="text" id="filter-session-search" oninput="applySessionFilters()" placeholder="Buscar ID, fecha, estilo..." class="bg-slate-50 border rounded-xl px-3 py-1.5 text-xs w-52">
+        <button onclick="exportAllHistoryExcel()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-3 py-1.5 rounded-xl text-xs shadow">
+          Exportar Histórico (.xlsx)
+        </button>
+      </div>
+    </div>
+
     <div class="overflow-x-auto">
       <table class="w-full text-left border-collapse text-xs">
         <thead>
@@ -84,9 +157,9 @@
             <th class="p-3">Tiempo Total</th>
             <th class="p-3">T. Vuelta (50m)</th>
             <th class="p-3">Frec. Brazada</th>
-            <th class="p-3">Codo / Muñeca</th>
+            <th class="p-3">Brazo / Muñeca</th>
             <th class="p-3">Fuerza (Izq/Der)</th>
-            <th class="p-3 text-right">Descargar Tablas</th>
+            <th class="p-3 text-right">Comparar y Descargar</th>
           </tr>
         </thead>
         <tbody id="sessions-history-tbody" class="divide-y"></tbody>
